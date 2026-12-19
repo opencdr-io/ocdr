@@ -152,6 +152,18 @@ class Fake:
                 if create or self.live["Resources"].get(k) != v
             ],
         }
+        if not create:
+            for key in self.live["Resources"].keys() - self.next["Resources"].keys():
+                self.change["Changes"].append(
+                    {
+                        "Type": "Resource",
+                        "ResourceChange": {
+                            "LogicalResourceId": key,
+                            "ResourceType": self.live["Resources"][key]["Type"],
+                            "Action": "Remove",
+                        },
+                    }
+                )
         self.mutate(self.change)
         return {"Id": change_id, "StackId": ID}
 
@@ -212,6 +224,47 @@ def test_explicit_approval_and_dry_run(aws, tmp_path):
     for decision in (None, lambda _: False, lambda _: "yes"):
         assert aws.run(approve=decision)["state"] == "paused"
     assert aws.writes == [] and not list(tmp_path.iterdir())
+
+
+def test_only_retire_old_drift_resources_after_review(aws):
+    legacy = build(manifest(), BOOTSTRAP, OBSERVER, EXTERNAL, drift_enabled=True)
+    assert aws.run(legacy, lambda _: True)["state"] == "applying"
+    assert aws.manifest() == manifest()
+    update = desired(2)
+    plan = aws.run(update, dry=True)["review"]
+    assert plan["stop_drift"] is True and plan["drift_enabled"] is False
+    assert aws.run(update, lambda _: False)["state"] == "paused"
+    assert aws.writes == ["CREATE", "EXECUTE"]
+    assert aws.run(update, lambda review: review == plan)["state"] == "applying"
+    assert aws.run(update)["state"] == "ready"
+    assert aws.manifest() == manifest(2)
+    assert aws.live["Resources"]["Inventory"] == legacy["Resources"]["Inventory"]
+    assert legacy["Resources"].keys() - aws.live["Resources"].keys() == {"Drift", "DriftPermission"}
+    assert "DetectStackSetDrift" not in json.dumps(aws.live["Resources"]["CollectorRole"])
+
+
+@pytest.mark.parametrize("removed", ["Drift", "Inventory", "ReportBucket"])
+def test_rejects_partial_or_unrelated_removals(removed):
+    legacy = build(manifest(), BOOTSTRAP, OBSERVER, EXTERNAL, drift_enabled=True)
+    altered = deepcopy(legacy)
+    del altered["Resources"][removed]
+    with pytest.raises(FleetManagerError):
+        stack._changes(legacy, altered)
+
+
+def test_reject_unreviewed_delete_in_legacy_drift_update(aws):
+    legacy = build(manifest(), BOOTSTRAP, OBSERVER, EXTERNAL, drift_enabled=True)
+    aws.run(legacy, lambda _: True)
+
+    def swap_rule(changes):
+        for item in changes["Changes"]:
+            if item["ResourceChange"]["LogicalResourceId"] == "Drift":
+                item["ResourceChange"]["LogicalResourceId"] = "Inventory"
+
+    aws.mutate = swap_rule
+    with pytest.raises(FleetManagerError):
+        aws.run(desired(), lambda _: True)
+    assert aws.writes == ["CREATE", "EXECUTE", "UPDATE"]
 
 
 def test_create_expand_and_noop(aws, tmp_path):
