@@ -181,11 +181,23 @@ def _snapshot(stack, template):
     )
 
 
+# Only this pair can be retired on a reviewed upgrade from a legacy reporting stack.
+_DRIFT_RESOURCES = {"Drift": "AWS::Events::Rule", "DriftPermission": "AWS::Lambda::Permission"}
+
+
 def _changes(previous, template):
     before = previous["Resources"] if previous else {}
     after = template["Resources"]
-    guide.require(before.keys() <= after.keys(), "Reporting cannot remove an existing resource.")
-    changes = {}
+    retired = before.keys() - after.keys()
+    guide.require(
+        not retired
+        or (
+            retired == _DRIFT_RESOURCES.keys()
+            and all(before[key]["Type"] == kind for key, kind in _DRIFT_RESOURCES.items())
+        ),
+        "Reporting cannot remove resources other than the old drift schedule and its permission.",
+    )
+    changes = dict.fromkeys(retired, "Remove")
     for key, resource in after.items():
         if key not in before:
             changes[key] = "Add"
@@ -227,8 +239,13 @@ def _check_change(info, ack, expected, template):
             row["Type"] == "Resource"
             and name in expected
             and name not in seen
-            and change["ResourceType"] == template["Resources"][name]["Type"]
             and action == expected[name]
+            and change["ResourceType"]
+            == (
+                _DRIFT_RESOURCES[name]
+                if action == "Remove"
+                else template["Resources"][name]["Type"]
+            )
             and (
                 change.get("Replacement") == "False"
                 if action == "Modify"
@@ -269,6 +286,8 @@ def _run(scope, template, approve, dry_run):
         "drift_enabled": "Drift" in template["Resources"],
         "stack_set_arns": [spec["arn"] for spec in manifest["sets"]],
     }
+    if expected.get("Drift") == "Remove":
+        review["stop_drift"] = True
     if dry_run:
         return dict(result, state="planned", review=review)
     # Keep the original approval discoverable even if the stack was touched

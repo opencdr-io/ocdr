@@ -75,7 +75,15 @@ _WRITES = {
         "fleet_distribution_reconcile",
         "fleet_distribution_cancel",
     ],
-    "responder": ["ir_actions_rollback", "ir_roles_upsert", "ir_roles_delete"],
+    "responder": [
+        "ir_actions_rollback",
+        "ir_roles_upsert",
+        "ir_roles_delete",
+        "response_prepare",
+        "response_rollback_prepare",
+        "response_approve",
+        "response_execute",
+    ],
     "administrator": [
         "detection_backfill_update",
         "case_integration",
@@ -98,6 +106,7 @@ _WRITES = {
 _RESTRICTED_READS = {
     "triage": ["case_routing_preview"],
     "operator": ["rules_validate", "rules_evaluate", "rule_releases_plan", "fleet_rollout_drift"],
+    "responder": ["response_status"],
     "administrator": [
         "fleet_detection_recovery_context",
         "fleet_detection_handoff_context",

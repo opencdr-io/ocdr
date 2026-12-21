@@ -110,6 +110,10 @@ def test_linked_workspace_and_new_core_rollout(saved):
     assert journal.parent == saved.args.plan.parent
     code = template["Resources"]["Collector"]["Properties"]["Code"]["ZipFile"]
     assert code.startswith(reporting.manifest_line(manifest()))
+    assert {"Drift", "DriftPermission"}.isdisjoint(template["Resources"])
+    assert "DetectStackSetDrift" not in json.dumps(template["Resources"]["CollectorRole"])
+    assert "daily drift" not in str(wizard.print_wrapped.call_args_list)
+    assert wizard.choose.call_args.args[1]["enable"] == "Enable rollout reporting"
     assert EXTERNAL not in json.dumps(template)
     assert EXTERNAL not in str(wizard.print_wrapped.call_args_list)
 

@@ -9,21 +9,23 @@ Use the same workspace values to resume an additional connection.
 
 Review the Fleet account, observer, Core targets and exact StackSets together.
 One approval creates or updates the reporting stack. Fleet checks rollout every
-five minutes and requests drift detection daily at 03:10 UTC. AWS can charge for
-the collector and storage. A drift check reports differences and never repairs them.
+five minutes. New reporting stacks have no drift schedule or permission to
+start scans. Updating an older installer-managed reporting stack shows a
+separate warning in the review if the change stops scheduled drift checks.
+Declining keeps the original stack. AWS can charge for the collector and storage.
 The private S3 bucket is retained when the reporting stack is removed.
 
 The collector checks each StackSet against the reviewed release, template and
-membership. A change in membership blocks the daily scan. For a new set, rerun
+membership. For a new set, rerun
 the guided installer and review the combined scope. Keep the private plans and
 receipts for every Region. Missing receipts, a replaced role or a changed stack
 require review. If an AWS change is unconfirmed, inspect the original operation
 before retrying. You can defer reporting without undoing Core registration.
 
-In **Control Plane → Fleet → Deployments**, check AWS rollout, drift and Core
-reporting separately. A current rollout can have drift. A new deployment can show
-**Not checked** until the first daily scan. Standalone Core has its own health
-check and no StackSet. The read-only inventory command below remains available.
+In **Control Plane → Fleet → Deployments**, review Core health and AWS rollout
+separately. Historical AWS drift results are independent of function health.
+Standalone Core has its own health check and no StackSet. The read-only
+inventory command below remains available.
 
 ## Manual inventory
 
@@ -142,7 +144,6 @@ bucket. Keep the publisher's exact-object write scope separate from the
 collector's read access. See the Fleet Manager StackSet reporting guide for the
 envelope and the GitOps starter for protected publication.
 
-Run AWS drift detection independently from inventory collection. For routine
-operations, a nightly AWS drift scan and hourly report collection give the
-web console fresh evidence. It treats reports older than three hours and
+Inventory collection can read previous AWS drift results. It never starts
+a drift scan. The web console treats reports older than three hours and
 AWS drift checks older than 26 hours as expired.
