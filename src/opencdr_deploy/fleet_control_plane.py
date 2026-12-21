@@ -121,13 +121,83 @@ def _outputs(stack):
     return outputs
 
 
-def _live_template(cfn, stack, scope):
-    template = template_body(cfn, StackName=stack["StackId"])
+class FleetTemplateChanged(guide.FleetManagerError):
+    """The original installation is present, but its deployed template has changed."""
+
+
+def _current_deployment(session, cfn, stack, scope, target, template):
+    from .fleet_workspace_companion import observer_deployment
+
     guide.require(
-        digest(template) == scope["template_sha256"],
-        "The Fleet template differs from the original reviewed installation.",
+        stack.get("StackStatus") == "UPDATE_COMPLETE",
+        "Wait for the original Fleet stack to finish updating before reviewing it.",
+    )
+    if _has_native_observer(template):
+        _require_observer_template(template, target["stage"])
+    endpoint, api, deployment = observer_deployment(session, cfn, stack, target, template)
+    return {
+        "kind": "fleet-current-deployment",
+        "original_installation": scope,
+        "target": {key: target[key] for key in ("account_id", "region", "stage")},
+        "template_sha256": digest(template),
+        "endpoint": endpoint,
+        "api_id": api,
+        "api_deployment_id": deployment,
+    }
+
+
+def _deployment_review_path(args, document):
+    return guide.companion(args.plan, "fleet", f"control-plane-deployment-{digest(document)}.json")
+
+
+def _verified_template(args, config, session, cfn, stack, scope):
+    template = template_body(cfn, StackName=stack["StackId"])
+    if digest(template) == scope["template_sha256"]:
+        return template
+    reviewed = _current_deployment(session, cfn, stack, scope, config["fleet"], template)
+    path = _deployment_review_path(args, reviewed)
+    if not (path.exists() or path.is_symlink()):
+        raise FleetTemplateChanged(
+            "This Fleet has changed since installation. Review its current deployment "
+            "before connecting it. This review does not change AWS."
+        )
+    guide.require(
+        guide.read_json(path, private=True) == reviewed,
+        "The saved Fleet deployment review differs from the current AWS state.",
     )
     return template
+
+
+def _review_current_deployment(wizard, args, config):
+    def read():
+        session, cfn, stack, scope = _live(args, config)
+        template = template_body(cfn, StackName=stack["StackId"])
+        return _current_deployment(session, cfn, stack, scope, config["fleet"], template)
+
+    reviewed = read()
+    wizard.print_wrapped(f"Verified Fleet endpoint · {reviewed['endpoint']}")
+    wizard.print_wrapped(
+        "Continue only if you recognize the update to this Fleet. This step approves "
+        "the current observer deployment for workspace setup. Any AWS change needs "
+        "a separate workspace review."
+    )
+    with TemporaryDirectory(prefix="ocdr-fleet-deployment-") as temporary:
+        proposal = guide.private_write(Path(temporary) / "deployment.json", reviewed)
+        wizard.confirm(
+            proposal,
+            artifacts.sha256(guide.encode(reviewed)),
+            "Use this Fleet deployment for workspace setup?",
+            action="Use verified Fleet deployment",
+            show_review=False,
+        )
+    guide.require(read() == reviewed, "The Fleet changed during review. Check the stack again.")
+    try:
+        guide.private_write(_deployment_review_path(args, reviewed), reviewed)
+    except FileExistsError:
+        guide.require(
+            guide.read_json(_deployment_review_path(args, reviewed), private=True) == reviewed,
+            "The saved Fleet deployment review differs from this review.",
+        )
 
 
 def _snapshot(stack):
@@ -256,7 +326,11 @@ def _attempt(args, scope):
             and guide.matches(r"opencdr-fleet-console-[0-9a-f]{32}", value.get("name"))
             and guide.matches(guide.SHA, value.get("workspace_sha256"))
             and guide.matches(guide.CONSOLE_ROLE, value.get("bootstrap_role_arn"))
-            and guide.matches(guide.SHA, value.get("stack_snapshot")),
+            and guide.matches(guide.SHA, value.get("stack_snapshot"))
+            and (
+                "fleet_template_sha256" not in value
+                or guide.matches(guide.SHA, value["fleet_template_sha256"])
+            ),
             "The saved workspace connection belongs to another Fleet installation.",
         )
     return value
@@ -338,7 +412,8 @@ def _review(cfn, stack, scope, attempt, arn):
         and info.get("Status") == "CREATE_COMPLETE"
         and info.get("ExecutionStatus") == "AVAILABLE"
         and changes == ADDITIONS
-        and digest(template_body(cfn, ChangeSetName=arn)) == scope["template_sha256"]
+        and digest(template_body(cfn, ChangeSetName=arn))
+        == attempt.get("fleet_template_sha256", scope["template_sha256"])
         and _blank(stack)
         and _snapshot(stack) == attempt["stack_snapshot"],
         "The workspace change set differs from the two expected Fleet observer resources.",
@@ -347,17 +422,21 @@ def _review(cfn, stack, scope, attempt, arn):
     return {"attempt": attempt, "change_set_arn": arn, "changes": changes}
 
 
-def _companion(args, config, session, cfn, stack, scope, template):
+def _has_native_observer(template):
     native_keys = {
         "Parameters": {BOOTSTRAP, EXTERNAL},
         "Conditions": {CONDITION},
         "Resources": {ROLE, SECRET},
         "Outputs": {OUTPUT},
     }
-    if not getattr(args, "workspace_sha256", None) and any(
-        names & template.get(section, {}).keys() for section, names in native_keys.items()
-    ):
-        return None
+    return any(names & template.get(section, {}).keys() for section, names in native_keys.items())
+
+
+def _companion(args, config, session, cfn, stack, scope, template):
+    if not getattr(args, "workspace_sha256", None) and _has_native_observer(template):
+        attempt = _attempt(args, scope)
+        if not (attempt and "companion" in attempt):
+            return None
     from .fleet_workspace_companion import Companion
 
     return Companion(args, config, session, cfn, stack, scope, template)
@@ -376,7 +455,7 @@ def status(args, config):
     if current not in STABLE:
         return {"state": "blocked", "message": f"The Fleet stack is {current or 'unavailable'}."}
 
-    template = _live_template(cfn, stack, scope)
+    template = _verified_template(args, config, session, cfn, stack, scope)
     companion = _companion(args, config, session, cfn, stack, scope, template)
     if companion is not None:
         return companion.status()
@@ -397,6 +476,14 @@ def status(args, config):
 
     if attempt is None:
         return {"state": "ready-to-configure"}
+    if digest(template) != attempt.get("fleet_template_sha256", scope["template_sha256"]):
+        return {
+            "state": "blocked",
+            "message": (
+                "Fleet changed after the saved workspace request. "
+                "Check the original change set in CloudFormation before continuing."
+            ),
+        }
     arn = _acknowledgment(args, config, attempt)
     info = _describe_change(cfn, stack, arn or attempt["name"])
     if applied is not None:
@@ -448,7 +535,7 @@ def prepare(args, config, workspace_input, *, approval=None):
     bootstrap, external = workspace["bootstrap_role_arn"], workspace["external_id"]
     session, cfn, stack, scope = _live(args, config)
     guide.require(stack.get("StackStatus") in STABLE, "Verify the deployed Fleet first.")
-    template = _live_template(cfn, stack, scope)
+    template = _verified_template(args, config, session, cfn, stack, scope)
     companion = _companion(args, config, session, cfn, stack, scope, template)
     if companion is not None:
         return companion.prepare(bootstrap, external, approval=approval)
@@ -464,6 +551,11 @@ def prepare(args, config, workspace_input, *, approval=None):
         "workspace_sha256": _workspace_digest(bootstrap, external),
         "bootstrap_role_arn": bootstrap,
         "stack_snapshot": _snapshot(stack),
+        **(
+            {"fleet_template_sha256": digest(template)}
+            if digest(template) != scope["template_sha256"]
+            else {}
+        ),
     }
     guide.require(
         previous is None or previous == attempt,
@@ -516,7 +608,7 @@ def apply(args, config, review_sha256):
     guide.require(guide.matches(guide.SHA, review_sha256), "Review the exact AWS workspace change.")
     saved = guide.read_json(_path(args, "review"), review_sha256, private=True)
     session, cfn, stack, scope = _live(args, config)
-    template = _live_template(cfn, stack, scope)
+    template = _verified_template(args, config, session, cfn, stack, scope)
     companion = _companion(args, config, session, cfn, stack, scope, template)
     if companion is not None:
         return companion.apply(saved, review_sha256)
@@ -532,7 +624,11 @@ def apply(args, config, review_sha256):
         and _review(cfn, stack, scope, attempt, arn) == saved,
         "The Fleet workspace review changed or was already applied. Check its status.",
     )
-    _live_template(cfn, stack, scope)
+    guide.require(
+        digest(_verified_template(args, config, session, cfn, stack, scope))
+        == attempt.get("fleet_template_sha256", scope["template_sha256"]),
+        "The Fleet changed after this workspace change was prepared. Review the original request.",
+    )
     require_unlocked(session, stack)
     guide.private_write(
         _path(args, "apply-started"),
@@ -590,7 +686,7 @@ def _verify_live_role(session, stack, bundle, bootstrap):
 
 def verified_bundle(args, config):
     session, cfn, stack, scope = _live(args, config)
-    template = _live_template(cfn, stack, scope)
+    template = _verified_template(args, config, session, cfn, stack, scope)
     companion = _companion(args, config, session, cfn, stack, scope, template)
     if companion is not None:
         return companion.bundle()
@@ -600,7 +696,11 @@ def verified_bundle(args, config):
         "Verify the Fleet workspace connection in AWS before exporting it.",
     )
     _require_observer_template(template, config["fleet"]["stage"])
-    bundle = guide.fleet_connection_bundle(args, config)
+    bundle = (
+        guide.fleet_connection_bundle(args, config)
+        if digest(template) == scope["template_sha256"]
+        else guide.read_fleet_connection(cfn, stack, config["fleet"], session)
+    )
     bootstrap = _parameter_rows(stack).get(BOOTSTRAP, {}).get("ParameterValue")
     guide.require(
         guide.matches(guide.CONSOLE_ROLE, bootstrap),
@@ -794,7 +894,11 @@ class _ConnectionApproval:
             and _read(self.args, "prepared") is None,
             "The Fleet or workspace request changed. Check its status before continuing.",
         )
-        template = _live_template(cfn, stack, scope)
+        template = _verified_template(self.args, self.config, session, cfn, stack, scope)
+        guide.require(
+            digest(template) == attempt.get("fleet_template_sha256", scope["template_sha256"]),
+            "The Fleet changed during review. Check its status before continuing.",
+        )
         live = _companion(self.args, self.config, session, cfn, stack, scope, template)
         guide.require(
             (live is None and companion is None and _blank(stack))
@@ -1006,6 +1110,18 @@ def connect(plan_reference, *, another=False):
                 checks = 0
         except (wizard.Back, wizard.ApprovalDeclined, EOFError, KeyboardInterrupt):
             break
+        except FleetTemplateChanged as error:
+            pending_approval = None
+            wizard.print_wrapped(str(error), color="33")
+            try:
+                _review_current_deployment(wizard, args, config)
+            except (wizard.Back, wizard.ApprovalDeclined, EOFError, KeyboardInterrupt):
+                break
+            except REGIONAL_FAILURES as review_error:
+                if wizard._refresh_sso(fleet["profile"], review_error):
+                    continue
+                wizard.print_wrapped(wizard._setup_error(review_error), color="33")
+                break
         except REGIONAL_FAILURES as error:
             pending_approval = None
             try:

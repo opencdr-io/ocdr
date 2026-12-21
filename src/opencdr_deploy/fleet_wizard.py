@@ -22,6 +22,46 @@ def last_installation(registry_path):
     return None
 
 
+def connection_installation(registry_path, name):
+    """Select one visible, completed installation using its recorded plan digest."""
+    from . import cli, installation_commands, installation_inventory, installation_uninstall
+
+    if registry_path.exists():
+        installation_inventory._read(registry_path, registry=True)
+    data = cli.load_registry(registry_path)
+    candidates = [
+        row
+        for row in installation_commands._visible(registry_path, data)
+        if row.part == "fleet" and row.name == name
+    ]
+    guide.require(
+        len(candidates) == 1,
+        "Choose one saved installation name from ocdr list fleet.",
+    )
+    (row,) = candidates
+    guide.require(
+        row.source == "guided"
+        and row.status == "handoff recorded"
+        and row.stack_id
+        and guide.matches(guide.SHA, row.plan_sha256),
+        "Choose a Fleet installation with a saved handoff from ocdr list fleet.",
+    )
+    guide.require(
+        not installation_uninstall.pending(registry_path, row)
+        and not installation_uninstall._file(registry_path, row, "done.json").exists(),
+        "This Fleet has a pending or completed removal. Check its original removal first.",
+    )
+    reference = {"plan": str(row.path), "plan_sha256": row.plan_sha256}
+    args = plan_args(reference)
+    config = guide.read_plan(args.plan, args.plan_sha256)
+    fleet = fleet_installation.read_local(args, config)["fleet"]
+    guide.require(
+        fleet["stack_id"] == row.stack_id,
+        "The saved Fleet changed. Run ocdr list fleet and select it again.",
+    )
+    return reference
+
+
 def _plan(registry_path):
     wizard.heading("1 of 3 · Choose where Fleet Manager will run")
     fleet = regional_wizard._new_fleet(guide.inspect_local(registry_path)["profiles"])

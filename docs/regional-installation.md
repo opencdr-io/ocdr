@@ -668,6 +668,17 @@ are reported separately for each account and Region.
    connection JSON, select **Connect Fleet Manager** and check the result.
    Keep `*.fleet.installation.json` for the local Core setup only.
 
+For more than one saved Fleet Manager, find the desired account, Region and
+stage in `ocdr list fleet`. Use its exact name with
+`ocdr install connect --fleet NAME` to choose that Fleet.
+
+If Fleet Manager was upgraded, `ocdr install connect` can verify and review
+the current deployment of the original AWS stack. Choose **Use verified Fleet
+deployment** after confirming the update. This does not change AWS. You can
+then re-export the original connection or review the AWS changes for a new
+workspace. A pending request from before the update still needs to be checked
+against its original CloudFormation change set.
+
 ### Use a different Role ARN or External ID
 
 1. Open **Fleet Manager → Setup** in the new Control Plane workspace.

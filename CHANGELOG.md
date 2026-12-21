@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.4 (2026-12-21)
+
+- Reopen a Fleet Manager connection after a compatible AWS stack update.
+  Review the current deployment and its read-only observer, then re-export
+  the same workspace connection or review a separate workspace grant.
+- Choose a saved Fleet Manager by name with `ocdr install connect --fleet NAME`.
+
 ## 0.16.3 (2026-12-19)
 
 - Enable detection polling by default when installing a new compatible Fleet

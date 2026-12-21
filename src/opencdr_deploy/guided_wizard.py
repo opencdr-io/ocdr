@@ -1789,13 +1789,17 @@ def _after_core(result, registry_path=None, *, fleet_reference=None):
     return result
 
 
-def start(registry_path, requested_enrollment_mode=None, *, phase=None):
+def start(registry_path, requested_enrollment_mode=None, *, phase=None, fleet_name=None):
     from . import fleet_wizard, regional_wizard
 
     terminal()
     try:
         if phase in {"connect", "delegate"}:
-            reference = fleet_wizard.last_installation(registry_path)
+            reference = (
+                fleet_wizard.connection_installation(registry_path, fleet_name)
+                if fleet_name is not None
+                else fleet_wizard.last_installation(registry_path)
+            )
             guide.require(
                 reference, "Install and verify Fleet Manager with ocdr install fleet first."
             )

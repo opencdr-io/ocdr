@@ -3,6 +3,7 @@
 import json
 import re
 from argparse import Namespace
+from copy import deepcopy
 from pathlib import Path
 from uuid import uuid4
 
@@ -61,8 +62,8 @@ def _verified_parent(args, config, stack, scope, selected):
     parent = Namespace(plan=args.plan, plan_sha256=args.plan_sha256)
     bundle = link.verified_bundle(parent, config)
     role = link._parameter_rows(stack).get(link.BOOTSTRAP, {}).get("ParameterValue")
-    if link.OUTPUT not in link._outputs(stack):
-        attempt = link._attempt(parent, scope)
+    attempt = link._attempt(parent, scope)
+    if (attempt and "companion" in attempt) or link.OUTPUT not in link._outputs(stack):
         guide.require(attempt is not None, "Verify the original Fleet workspace first.")
         role = attempt["bootstrap_role_arn"]
     pair = _pair(role, bundle["externalId"])
@@ -205,6 +206,23 @@ def _deployment_resource(template):
     return candidates[0]
 
 
+def observer_deployment(session, cfn, stack, target, template):
+    _require_observer_route(template)
+    endpoint = guide.console_connection_endpoint(
+        link._outputs(stack).get("FleetManagerApiUrl"), target
+    )
+    api = guided_fleet_reuse.stack_resource(cfn, stack["StackId"], API, "AWS::ApiGateway::RestApi")
+    guide.require(
+        endpoint.startswith(f"https://{api}.execute-api."),
+        "The Fleet endpoint is outside the reviewed physical API.",
+    )
+    deployment = guided_fleet_reuse.stack_resource(
+        cfn, stack["StackId"], _deployment_resource(template), "AWS::ApiGateway::Deployment"
+    )
+    _deployed_route(session, api, target["stage"], deployment)
+    return endpoint, api, deployment
+
+
 def _template(target, original_stack, endpoint, api, deployment):
     account, region, stage = (target[key] for key in ("account_id", "region", "stage"))
     prefix = f"arn:aws:execute-api:{region}:{account}:{api}/{stage}/GET/management/observer/v1/"
@@ -281,7 +299,9 @@ class Companion:
                 and guide.matches(guide.SHA, getattr(args, "workspace_parent_sha256", None)),
                 "This workspace selection belongs to another Fleet installation.",
             )
-        if self.selected is not None and link.OUTPUT in link._outputs(original):
+        prior = link._attempt(args, scope)
+        native = link._has_native_observer(original_template)
+        if native and (self.selected is not None or (prior and "companion" in prior)):
             link._require_observer_template(original_template, self.target["stage"])
         else:
             guide.require(
@@ -291,29 +311,15 @@ class Companion:
                 "The Fleet has incomplete native workspace settings. "
                 "Verify its original stack first.",
             )
-        _require_observer_route(original_template)
-        self.endpoint = guide.console_connection_endpoint(
-            link._outputs(original).get("FleetManagerApiUrl"), self.target
+        self.endpoint, api, deployment = observer_deployment(
+            session, cfn, original, self.target, original_template
         )
-        api = guided_fleet_reuse.stack_resource(
-            cfn, original["StackId"], API, "AWS::ApiGateway::RestApi"
-        )
-        guide.require(
-            self.endpoint.startswith(f"https://{api}.execute-api."),
-            "The Fleet endpoint is outside the reviewed physical API.",
-        )
-        deployment = guided_fleet_reuse.stack_resource(
-            cfn,
-            original["StackId"],
-            _deployment_resource(original_template),
-            "AWS::ApiGateway::Deployment",
-        )
-        _deployed_route(session, api, self.target["stage"], deployment)
         self.name = companion_name(original["StackId"], self.selected)
         self.template = _template(self.target, original["StackId"], self.endpoint, api, deployment)
         self.binding = {"stack_name": self.name, "template_sha256": link.digest(self.template)}
         if self.selected is not None:
             self.binding["parent_sha256"] = args.workspace_parent_sha256
+        self.fleet_template_sha256 = link.digest(original_template)
 
     def _check_parent(self):
         if self.selected is not None:
@@ -330,14 +336,29 @@ class Companion:
 
     def _attempt(self):
         attempt = link._attempt(self.args, self.scope)
+        if attempt is None:
+            return None
+        binding = attempt.get("companion")
         guide.require(
-            attempt is None
-            or (
-                attempt.get("companion") == self.binding
-                and (self.selected is None or attempt["workspace_sha256"] == self.selected)
-            ),
+            isinstance(binding, dict)
+            and set(binding) == set(self.binding)
+            and all(
+                binding[key] == value
+                for key, value in self.binding.items()
+                if key != "template_sha256"
+            )
+            and guide.matches(guide.SHA, binding.get("template_sha256"))
+            and (self.selected is None or attempt["workspace_sha256"] == self.selected),
             "The saved workspace review differs from the verified Fleet observer deployment.",
         )
+        if binding != self.binding:
+            ack = self._ack(attempt)
+            guide.require(
+                ack is not None and self._applied(attempt, ack),
+                "Fleet changed after the saved workspace request. Check the original "
+                "change set in CloudFormation before continuing.",
+            )
+            self._verify_completed(self._read_stack(ack["stack_id"]), attempt, ack)
         return attempt
 
     def _checked_ack(self, attempt, stack_id, arn):
@@ -395,8 +416,11 @@ class Companion:
             and info.get("Status") == "CREATE_COMPLETE"
             and info.get("ExecutionStatus") == "AVAILABLE"
             and changes == link.ADDITIONS
+            and attempt["companion"] == self.binding
             and link.digest(link.template_body(self.cfn, ChangeSetName=ack["change_set_arn"]))
             == self.binding["template_sha256"]
+            and self.fleet_template_sha256
+            == attempt.get("fleet_template_sha256", self.scope["template_sha256"])
             and link._snapshot(self.original) == attempt["stack_snapshot"],
             "Review must add exactly the Fleet workspace role and secret to their own stack.",
         )
@@ -432,12 +456,29 @@ class Companion:
 
     def _verify_completed(self, stack, attempt, ack):
         guide.require(
-            self._applied(attempt, ack)
-            and stack.get("StackStatus") == "CREATE_COMPLETE"
-            and link.digest(link.template_body(self.cfn, StackName=stack["StackId"]))
-            == self.binding["template_sha256"],
+            self._applied(attempt, ack) and stack.get("StackStatus") == "CREATE_COMPLETE",
             "Verify the reviewed workspace companion in AWS before exporting it.",
         )
+        previous = link.template_body(self.cfn, StackName=stack["StackId"])
+        guide.require(
+            link.digest(previous) == attempt["companion"]["template_sha256"],
+            "The deployed workspace companion differs from the review.",
+        )
+        if attempt["companion"] != self.binding:
+            # The original grant can survive a Fleet API redeployment. Only its
+            # historical deployment annotation may differ; every permission still
+            # points at the current physical API, stage and read-only routes.
+            original = deepcopy(self.template)
+            recorded_id = previous.get("Metadata", {}).get("OpenCDR", {}).get("ApiDeploymentId")
+            guide.require(
+                guide.matches(r"[a-z0-9]{1,32}", recorded_id),
+                "The original Fleet API deployment annotation was not verified.",
+            )
+            original["Metadata"]["OpenCDR"]["ApiDeploymentId"] = recorded_id
+            guide.require(
+                previous == original,
+                "The workspace grant does not match the current Fleet API identity.",
+            )
         self._parameters(stack, attempt)
 
     def _recover_ack(self, attempt):
@@ -531,6 +572,11 @@ class Companion:
             "bootstrap_role_arn": bootstrap,
             "stack_snapshot": link._snapshot(self.original),
             "companion": self.binding,
+            **(
+                {"fleet_template_sha256": self.fleet_template_sha256}
+                if self.fleet_template_sha256 != self.scope["template_sha256"]
+                else {}
+            ),
         }
         if approval is not None:
             approval.confirm(attempt)

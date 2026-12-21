@@ -467,6 +467,56 @@ def test_install_connect_uses_only_saved_verified_fleet(tmp_path, monkeypatch, c
     assert invoked == [original]
 
 
+def test_install_connect_selects_a_second_saved_fleet(tmp_path, monkeypatch, capsys):
+    from test_guided_adoption import installation
+    from test_guided_install import REGION, disallow_session, target
+
+    from opencdr_deploy import fleet_control_plane, fleet_installation
+
+    registry = tmp_path / "registry.json"
+    monkeypatch.setattr(guided_wizard, "terminal", lambda: None)
+    monkeypatch.setattr(guide, "own_session", disallow_session)
+    verified = []
+    for stage in ("old", "new"):
+        config = guide.validate_config(
+            {"mode": "fleet", "fleet": target(FLEET_ACCOUNT, stage)}, tmp_path
+        )
+        source = tmp_path / stage
+        source.mkdir()
+        original, pin, stack = installation(source, config, "fleet")
+        plan = original.rename(tmp_path / f"{stage}.plan.json")
+        for suffix in ("review.json", "apply-started.json"):
+            guide.companion(original, "fleet", suffix).rename(
+                guide.companion(plan, "fleet", suffix)
+            )
+        args = fleet_wizard.plan_args({"plan": str(plan), "plan_sha256": pin})
+        guide.private_write(
+            fleet_installation.local_path(args),
+            fleet_installation._installation(
+                args,
+                config["fleet"],
+                stack,
+                f"https://abcdefghij.execute-api.{REGION}.amazonaws.com/{stage}",
+            ),
+        )
+        verified.append((plan, pin))
+    with Draft.open(registry, fleet=True) as draft:
+        draft.set_plan(*verified[-1])
+    connect = Mock(return_value={"control_plane": "connection-file-saved"})
+    monkeypatch.setattr(fleet_control_plane, "connect", connect)
+    old_plan, old_pin = verified[0]
+    old_name = f"fleet-{old_pin[:12]}-{FLEET_ACCOUNT}"
+    argv = ["--registry", str(registry), "install", "connect", "--fleet", old_name]
+    assert cli.main(argv) == 0
+    connect.assert_called_once_with({"plan": str(old_plan), "plan_sha256": old_pin})
+
+    assert cli.main([*argv[:-1], "absent"]) != 0
+    assert "ocdr list fleet" in capsys.readouterr().err
+    old_plan.write_bytes(old_plan.read_bytes() + b" ")
+    assert cli.main(argv) != 0
+    connect.assert_called_once()
+
+
 def test_fleet_finish_offers_delegation_and_command_resumes_same_fleet(tmp_path, monkeypatch):
     from opencdr_deploy import fleet_delegation, fleet_installation, mcp_setup
 

@@ -1467,6 +1467,11 @@ def fleet_connection_bundle(args, config):
         record = read_review(args, "fleet", config)
         cfn, remote, verified = verify_stack(record, target)
         require(verified, "Verify the reviewed Fleet installation before exporting the connection")
+    return read_fleet_connection(cfn, remote, target, own_session(target))
+
+
+def read_fleet_connection(cfn, remote, target, session):
+    """Read and verify the secret from an already verified physical Fleet stack."""
     outputs = {item["OutputKey"]: item["OutputValue"] for item in remote.get("Outputs", [])}
     output_arn = outputs.get("PlatformConnectionSecretArn")
     secret_prefix = f"arn:aws:secretsmanager:{target['region']}:{target['account_id']}:secret:"
@@ -1492,7 +1497,7 @@ def fleet_connection_bundle(args, config):
         and secret.get("PhysicalResourceId") == output_arn,
         "Fleet platform connection does not match its stack resource",
     )
-    manager = aws_client(own_session(target), "secretsmanager")
+    manager = aws_client(session, "secretsmanager")
     response = manager.get_secret_value(SecretId=output_arn)
     try:
         value = json.loads(response.get("SecretString", ""))
@@ -1859,8 +1864,11 @@ def configure(commands):
         choices=ENROLLMENT_MODES,
         help="prefill Console's desired future Organization enrollment mode",
     )
-    actions.add_parser(
+    connect = actions.add_parser(
         "connect", help="connect verified Fleet Manager to your Control Plane workspace"
+    )
+    connect.add_argument(
+        "--fleet", metavar="NAME", help="select a saved installation from ocdr list fleet"
     )
     actions.add_parser(
         "delegate",
@@ -2057,6 +2065,12 @@ def run(args, registry_path):
                     "A saved rollout already has an enrollment mode.",
                 )
                 result = partial_core.resume(registry_path, args.resume_rollout)
+            elif command == "connect" and args.fleet is not None:
+                require(
+                    not Path(args.registry).expanduser().is_symlink(),
+                    "Use a regular registry file for Fleet installation selection.",
+                )
+                result = start(registry_path, phase=command, fleet_name=args.fleet)
             elif command is None:
                 result = start(registry_path, args.enrollment_mode)
             else:

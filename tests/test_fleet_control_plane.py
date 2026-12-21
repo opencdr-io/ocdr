@@ -957,10 +957,11 @@ def legacy(setup, monkeypatch):
     ctx.original_review.write_bytes(guide.encode(review))
     ctx.remote = {}
     ctx.companion_template = {}
-    original_describe_resource = ctx.cfn.describe_stack_resource.side_effect
     original_client = link.aws_client
     api_id = urlsplit(BUNDLE["endpoint"]).hostname.split(".", 1)[0]
     ctx.gateway = Mock()
+    ctx.fleet_api_id = api_id
+    ctx.fleet_deployment_id = LEGACY_DEPLOYMENT_ID
     ctx.gateway.get_rest_api.return_value = {
         "id": api_id,
         "endpointConfiguration": {"types": ["REGIONAL"]},
@@ -1052,9 +1053,10 @@ def legacy(setup, monkeypatch):
     def describe_resource(StackName, LogicalResourceId):
         if StackName == STACK_ID:
             if LogicalResourceId == "ApiGatewayRestApi":
-                return original_describe_resource(StackName, LogicalResourceId)
-            assert LogicalResourceId == LEGACY_DEPLOYMENT
-            kind, ident = "AWS::ApiGateway::Deployment", LEGACY_DEPLOYMENT_ID
+                kind, ident = "AWS::ApiGateway::RestApi", ctx.fleet_api_id
+            else:
+                assert LogicalResourceId == LEGACY_DEPLOYMENT
+                kind, ident = "AWS::ApiGateway::Deployment", ctx.fleet_deployment_id
         else:
             assert StackName == ctx.remote["StackId"]
             kind, ident = {
@@ -1094,6 +1096,145 @@ def legacy(setup, monkeypatch):
     ctx.cfn.execute_change_set.side_effect = execute
     ctx.complete = complete
     return ctx
+
+
+def upgraded(ctx, *, redeploy=False):
+    ctx.stack.update(StackStatus="UPDATE_COMPLETE", LastUpdatedTime="2026-12-15T00:00Z")
+    ctx.template["Description"] = "Upgraded Fleet Manager"
+    if redeploy:
+        ctx.fleet_deployment_id = "upgrade123"
+        ctx.gateway.get_stage.return_value["deploymentId"] = ctx.fleet_deployment_id
+        ctx.gateway.get_deployment.return_value["id"] = ctx.fleet_deployment_id
+
+
+def test_upgrade_requires_a_distinct_connection_review_and_keeps_the_installation(
+    legacy, monkeypatch, capsys
+):
+    ctx = legacy
+    original = ctx.original_review.read_bytes()
+    upgraded(ctx)
+    with pytest.raises(link.FleetTemplateChanged, match="changed since installation"):
+        link.status(ctx.args, ctx.config)
+    ctx.cfn.create_change_set.assert_not_called()
+    ctx.secrets.get_secret_value.assert_not_called()
+
+    approved = Mock()
+    monkeypatch.setattr(wizard, "confirm", approved)
+    link._review_current_deployment(wizard, ctx.args, ctx.config)
+    assert approved.call_args.kwargs["action"] == "Use verified Fleet deployment"
+    assert ctx.original_review.read_bytes() == original
+    assert EXTERNAL_ID not in capsys.readouterr().out
+    assert link.status(ctx.args, ctx.config)["state"] == "ready-to-configure"
+    ctx.cfn.create_change_set.assert_not_called()
+    ctx.cfn.execute_change_set.assert_not_called()
+
+    result = prepared(ctx)
+    attempt = guide.read_json(link._path(ctx.args, "attempt"), private=True)
+    assert attempt["fleet_template_sha256"] == deployment_template.digest(ctx.template)
+    assert attempt["scope"]["template_sha256"] != attempt["fleet_template_sha256"]
+    link.apply(ctx.args, ctx.config, result["review_sha256"])
+    ctx.complete()
+    assert link.verified_bundle(ctx.args, ctx.config) == BUNDLE
+    assert ctx.original_review.read_bytes() == original
+
+
+@pytest.mark.parametrize("change", ["stack", "route", "second-upgrade"])
+def test_upgrade_review_cannot_follow_changed_fleet(legacy, monkeypatch, change):
+    ctx = legacy
+    upgraded(ctx)
+
+    def confirm(*_args, **_kwargs):
+        if change == "stack":
+            ctx.stack["StackId"] += "-other"
+        elif change == "route":
+            summary = ctx.gateway.get_deployment.return_value["apiSummary"]
+            summary["/management/observer/{proxy+}"]["ANY"]["authorizationType"] = "NONE"
+        else:
+            ctx.template["Description"] = "Different Fleet upgrade"
+
+    monkeypatch.setattr(wizard, "confirm", confirm)
+    with pytest.raises(FleetManagerError):
+        link._review_current_deployment(wizard, ctx.args, ctx.config)
+    assert not list(ctx.args.plan.parent.glob("*control-plane-deployment-*.json"))
+    ctx.cfn.create_change_set.assert_not_called()
+    ctx.cfn.execute_change_set.assert_not_called()
+
+
+def test_completed_legacy_grant_exports_after_aws_redeploy_without_writes(legacy, monkeypatch):
+    ctx = legacy
+    result = prepared(ctx)
+    link.apply(ctx.args, ctx.config, result["review_sha256"])
+    ctx.complete()
+    path = Path(link.export_connection(ctx.args, ctx.config))
+    original = path.read_bytes()
+    # CloudFormation reuses the API but deploys its routes again.
+    upgraded(ctx, redeploy=True)
+    monkeypatch.setattr(wizard, "confirm", Mock())
+    link._review_current_deployment(wizard, ctx.args, ctx.config)
+
+    assert link.status(ctx.args, ctx.config)["state"] == "ready-to-export"
+    assert link.export_connection(ctx.args, ctx.config) == str(path)
+    assert path.read_bytes() == original
+
+    # The same saved grant cannot follow a replacement API, even when the
+    # replacement independently has the supported IAM-only observer route.
+    ctx.fleet_api_id = "replacement"
+    ctx.gateway.get_rest_api.return_value["id"] = ctx.fleet_api_id
+    for output in ctx.stack["Outputs"]:
+        if output["OutputKey"] == "FleetManagerApiUrl":
+            output["OutputValue"] = f"https://replacement.execute-api.{REGION}.amazonaws.com/{STAGE}"
+    link._review_current_deployment(wizard, ctx.args, ctx.config)
+    ctx.secrets.get_secret_value.reset_mock()
+    with pytest.raises(FleetManagerError, match="grant does not match the current Fleet API"):
+        link.export_connection(ctx.args, ctx.config)
+    ctx.secrets.get_secret_value.assert_not_called()
+    assert path.read_bytes() == original
+    ctx.cfn.create_change_set.assert_called_once()
+    ctx.cfn.execute_change_set.assert_called_once()
+
+
+def test_upgraded_fleet_cannot_apply_workspace_change_prepared_for_old_deployment(
+    legacy, monkeypatch
+):
+    ctx = legacy
+    result = prepared(ctx)
+    upgraded(ctx, redeploy=True)
+    monkeypatch.setattr(wizard, "confirm", Mock())
+    link._review_current_deployment(wizard, ctx.args, ctx.config)
+    with pytest.raises(FleetManagerError, match="original change set"):
+        link.apply(ctx.args, ctx.config, result["review_sha256"])
+    ctx.cfn.create_change_set.assert_called_once()
+    ctx.cfn.execute_change_set.assert_not_called()
+
+
+def test_updated_native_workspace_reexports_from_current_physical_fleet(setup, monkeypatch):
+    ctx = setup
+    ctx.complete()
+    observed = legacy_observer_template()["Resources"]
+    ctx.template["Resources"] = {
+        **observed,
+        **{
+            key: value
+            for key, value in ctx.template["Resources"].items()
+            if key != "ApiGatewayRestApi"
+        },
+    }
+    upgraded(ctx)
+    from opencdr_deploy import fleet_workspace_companion
+
+    monkeypatch.setattr(
+        fleet_workspace_companion,
+        "observer_deployment",
+        lambda *_: (BUNDLE["endpoint"], "api1234567", "deploy1"),
+    )
+    monkeypatch.setattr(wizard, "confirm", Mock())
+    original_review = ctx.original_review.read_bytes()
+    link._review_current_deployment(wizard, ctx.args, ctx.config)
+    assert link.status(ctx.args, ctx.config)["state"] == "ready-to-export"
+    assert link.verified_bundle(ctx.args, ctx.config) == BUNDLE
+    assert ctx.original_review.read_bytes() == original_review
+    ctx.cfn.create_change_set.assert_not_called()
+    ctx.cfn.execute_change_set.assert_not_called()
 
 
 def test_legacy_observer_connects_without_changing_original_fleet(legacy, tmp_path):
