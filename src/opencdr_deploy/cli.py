@@ -1540,7 +1540,10 @@ def build_parser() -> argparse.ArgumentParser:
             "ocdr list              Show local records without checking AWS\n"
             "ocdr remove --help     Review removal options"
         ),
-        epilog="Use ocdr COMMAND --help to explore a command before running it.",
+        epilog=(
+            "Use ocdr COMMAND --help to explore a command before running it.\n"
+            "Installation and operations  https://opencdr.io/docs/"
+        ),
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument(
@@ -1662,6 +1665,7 @@ def build_parser() -> argparse.ArgumentParser:
         "mcp",
         help="manage AI client connections and the optional MCP server",
         description="Start with ocdr install mcp. Use ocdr list mcp to see saved connections.",
+        epilog="Check runtime availability at https://opencdr.io/docs/integrate/mcp/",
     )
     mcp_commands = mcp.add_subparsers(dest="mcp_command", required=True)
     mcp_install = mcp_commands.add_parser(

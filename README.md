@@ -7,74 +7,22 @@ computer. It also installs and operates optional
 in security accounts. Each installation can use a different Core checkout/version, AWS
 profile or account, region, stage, and feature set.
 
-Run `ocdr install core` for a single account or an AWS
-Organization. Multi-account installs use the
-[reviewed StackSet workflow](docs/stacksets-deployments.md).
+[OpenCDR guides](https://opencdr.io/docs/) ·
+[Supported versions](https://opencdr.io/docs/reference/compatibility/) ·
+[AWS access and data](https://opencdr.io/docs/security/access-and-data/)
 
-Use the [draft implementation guidelines](docs/stacksets-implementation-guidelines.md)
-for the initial AWS permissions, manual or GitHub rollout, member activation and
-Fleet drift verification.
-
-The tool is an orchestrator, not a second infrastructure engine. OpenCDR Core's
-`serverless.yml` remains the infrastructure source of truth.
-
-**Updating a deployment from the platform?** Start with the
-[SOC operator walkthrough](https://github.com/opencdr-io/ocdr/blob/main/docs/operator-walkthrough.md). It gives one sequence
-of commands, expected results and troubleshooting, without requiring a Core clone.
-
-## Customize Core
-
-Run `ocdr install core` to choose release defaults, customize settings or
-load a preset before reviewing a new installation. Use
-`ocdr configure core --show` for one deployment or
-`ocdr configure fleet --show` to compare registered agents.
-[Core configuration](docs/core-configuration.md) covers compatible releases,
-event sources, tracing, metrics, recovery, retention and cost alerts.
-
-## Detection rules
-
-Run `ocdr rules` to choose one Core or a set of Fleet agents. Start with
-`ocdr rules packages` to compare packages, then use `ocdr rules status`
-and `ocdr rules coverage` to check installed rules and event sources.
-See [Manage detection rules](docs/rules.md) for changes, simulations and
-approval recovery. Guided edits need a newer Core than v1.3.1 or an
-existing owner grant that permits the requested change.
-
-## Optional detection notifications
-
-Run `ocdr notifications check` to inspect saved packages offline. Run
-`ocdr notifications setup` at the end of installation or later. Use
-Fleet Manager for a shared destination or standalone Core for one account.
-Choose Slack, Discord, email via SNS, Security Hub, Jira or an HTTPS webhook.
-
-This feature needs a notification-capable service. Fleet v0.2.0 and Core v1.3.1
-lack this API. See [Notification setup and testing](docs/notifications.md)
-for version checks, permissions, test messages and removal.
-
-## Install from source
-
-Run these commands from a checkout of this repository.
-
-```bash
-python3 -m venv "$HOME/.opencdr-tools"
-. "$HOME/.opencdr-tools/bin/activate"
-python -m pip install .
-ocdr --help
-ocdr --version
-```
-
-Python 3.11 or newer is required. The [prebuilt release workflow](docs/prebuilt-releases.md)
-uses Python and AWS credentials for Core and Fleet installation. Source builds require the tools used by
-that Core release: AWS CLI, Node/npm, Serverless Framework, Docker, `jq`, and
-Python 3.12. Run `ocdr doctor` for a local check of tools and profiles.
-Use `ocdr --deployment NAME doctor` to check a registered installation in AWS.
-In each new terminal, run `. "$HOME/.opencdr-tools/bin/activate"` to use the
-installed tool. These shell commands apply to macOS/Linux or Windows WSL.
+| What do you want to do? | Terminal | Follow the guide |
+| --- | --- | --- |
+| Monitor one AWS account | `ocdr install core` | [Standalone Core](https://opencdr.io/docs/start/one-account/) |
+| Manage multiple accounts | `ocdr install fleet` | [Fleet and Core](https://opencdr.io/docs/start/multiple-accounts/) |
+| Connect an existing Fleet to a workspace | `ocdr install connect` | [Control Plane connection](https://opencdr.io/docs/fleet/connect/) |
+| Review an existing deployment | `ocdr list` | [Upgrade and recovery](https://opencdr.io/docs/operate/upgrades/) |
 
 ## Guided and manual installation
 
-Install [ocdr from PyPI](https://pypi.org/project/ocdr/) in a fresh environment
-with Python 3.11 or newer.
+In a **terminal** on macOS, Linux or Windows WSL, install
+[ocdr from PyPI](https://pypi.org/project/ocdr/) in a fresh environment with
+Python 3.11 or newer. These steps were reviewed for ocdr 0.16.4.
 
 ```bash
 python3 -m venv "$HOME/.ocdr-cli"
@@ -83,6 +31,10 @@ python -m pip install --upgrade ocdr
 ocdr --version
 ocdr install
 ```
+
+In each new terminal, run `. "$HOME/.ocdr-cli/bin/activate"` and check
+`ocdr --version`. If you see an older CLI, confirm the active environment
+before resuming a saved installation.
 
 **Moving from an older installation?** Use a new environment if you have
 `opencdr-deploy` or an older Core wheel named `ocdr` from GitHub. Installing
@@ -200,20 +152,23 @@ See
 
 ### Optional workspace connection
 
-1. **Control Plane website.** In your workspace, open **Fleet Manager → Setup**.
-   Find **PlatformBootstrapRoleArn** and **PlatformExternalId**. Older pages
-   may list them under **I don’t see this output**.
-2. **Terminal.** Choose **Connect saved Fleet to the Control Plane** in
+1. **Control Plane** — In your workspace, open **Fleet → Setup**.
+   Copy the Role ARN (`PlatformBootstrapRoleArn`) and full External ID
+   (`PlatformExternalId`) for this workspace.
+2. **Terminal** — Choose **Connect saved Fleet to the Control Plane** in
    `ocdr install` or run `ocdr install connect`. Paste the Role ARN and External ID
    into their visible fields. Enter `/paste` at Role ARN for hidden input,
    or enter a private installer input file path. Review the target and permissions.
    Choose **Create workspace connection** once. `ocdr` prepares and applies
    the changes only if they match your review. After verification, keep the
    saved file private or choose **Show private JSON** in a private terminal.
-3. **Control Plane website.** Return to the same workspace, paste the
+3. **Control Plane** — Return to the same workspace, paste the
    full `*.fleet.connection.json` contents and choose **Connect Fleet Manager**.
-   Check the website result. The local `*.fleet.installation.json` is for
-   Core setup. Keep both files private.
+   Check the Fleet account, Region, stage and number of linked accounts.
+   The local `*.fleet.installation.json` is for Core setup. Keep both files private.
+
+A successful sync confirms inventory. Check [event delivery](https://opencdr.io/docs/troubleshoot/no-detections/)
+separately. The observer cannot execute response actions.
 
 **Already connected?** Run `ocdr install connect` and select
 **Connect another workspace** to enter a different Role ARN and External ID.
@@ -234,7 +189,41 @@ the installed copy:
 python -c 'from importlib.resources import files; print(files("opencdr_deploy").joinpath("docs/manual-installation.md").read_text(encoding="utf-8"))'
 ```
 
+## Customize Core
+
+Run `ocdr install core` to choose release defaults, customize settings or
+load a preset before reviewing a new installation. Use
+`ocdr configure core --show` for one deployment or
+`ocdr configure fleet --show` to compare registered agents.
+[Core configuration](docs/core-configuration.md) covers compatible releases,
+event sources, tracing, metrics, recovery, retention and cost alerts.
+
+## Detection rules
+
+Run `ocdr rules` to choose one Core or a set of Fleet agents. Start with
+`ocdr rules packages` to compare packages, then use `ocdr rules status`
+and `ocdr rules coverage` to check installed rules and event sources.
+See [Manage detection rules](docs/rules.md) for changes, simulations and
+approval recovery. Guided edits need a newer Core than v1.3.1 or an
+existing owner grant that permits the requested change.
+
+## Optional detection notifications
+
+Run `ocdr notifications check` to inspect saved packages offline. Run
+`ocdr notifications setup` at the end of installation or later. Use
+Fleet Manager for a shared destination or standalone Core for one account.
+Choose Slack, Discord, email via SNS, Security Hub, Jira or an HTTPS webhook.
+
+This feature needs a notification-capable service. Fleet v0.2.0 and Core v1.3.1
+lack this API. See [Notification setup and testing](docs/notifications.md)
+for version checks, permissions, test messages and removal.
+
 ## Deploy and operate Fleet Manager
+
+For an AWS Organization, follow the [reviewed StackSet workflow](docs/stacksets-deployments.md).
+The [implementation notes](docs/stacksets-implementation-guidelines.md)
+are a draft for reviewers. The [offline operator walkthrough](docs/operator-walkthrough.md)
+applies to the November 2026 handoff kit.
 
 Scoped IAM management and prebuilt releases require OpenCDR Deploy 0.7.0 or later.
 
@@ -456,7 +445,14 @@ workspace for that review. These implementations still need live acceptance.
 
 ## Connect an AI assistant to Fleet or Core
 
-Run `ocdr install mcp` to set up the optional
+**Fresh private setup is blocked on PyPI as of 22 December 2026.**
+ocdr 0.16.4 requests `opencdr-mcp>=0.4.1,<0.5`, while
+[PyPI](https://pypi.org/project/opencdr-mcp/#history) offers 0.3.0.
+Skip this optional step if you have no compatible runtime. Check
+[MCP compatibility](https://opencdr.io/docs/integrate/mcp/) before installing or
+removing anything.
+
+With a compatible runtime, run `ocdr install mcp` to set up the optional
 [OpenCDR MCP server](https://github.com/opencdr-io/opencdr-mcp).
 Choose Fleet Manager for managed agents or standalone Core for one account.
 Start with **Observer** for read-only tools. Setup uses your existing AWS
@@ -476,6 +472,26 @@ each saved connection. See [MCP setup and recovery](docs/mcp.md) for client
 paths, access levels, reconfiguration and removal. The older
 `ocdr mcp install` command only installs the package in the Python environment
 running `ocdr`.
+
+## Install from source
+
+Run these commands from a checkout of this repository.
+
+```bash
+python3 -m venv "$HOME/.opencdr-tools"
+. "$HOME/.opencdr-tools/bin/activate"
+python -m pip install .
+ocdr --help
+ocdr --version
+```
+
+Python 3.11 or newer is required. The [prebuilt release workflow](docs/prebuilt-releases.md)
+uses Python and AWS credentials for Core and Fleet installation. Source builds require the tools used by
+that Core release: AWS CLI, Node/npm, Serverless Framework, Docker, `jq`, and
+Python 3.12. Run `ocdr doctor` for a local check of tools and profiles.
+Use `ocdr --deployment NAME doctor` to check a registered installation in AWS.
+In each new terminal, run `. "$HOME/.opencdr-tools/bin/activate"` to use the
+installed tool. These shell commands apply to macOS/Linux or Windows WSL.
 
 ## Local development
 

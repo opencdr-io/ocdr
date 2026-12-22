@@ -1,6 +1,6 @@
 # ocdr · OpenCDR CLI
 
-Install and manage OpenCDR Core and Fleet Manager on AWS. Use Python 3.11 or
+Install and manage [OpenCDR Core and Fleet Manager](https://opencdr.io/docs/) on AWS. Use Python 3.11 or
 newer in a dedicated environment. On macOS, Linux or WSL, run
 
 ```bash
@@ -11,9 +11,10 @@ ocdr --version
 ocdr install
 ```
 
-- Run `ocdr install core` to monitor one AWS account or join a Fleet.
-- Run `ocdr install fleet` to start a multi-account deployment.
-- Run `ocdr list` to see your local installation records.
+- Use `ocdr install core` for [one AWS account](https://opencdr.io/docs/start/one-account/).
+- Use `ocdr install fleet` for [multiple accounts](https://opencdr.io/docs/start/multiple-accounts/).
+- Use `ocdr install connect` to [connect a saved Fleet](https://opencdr.io/docs/fleet/connect/).
+- Use `ocdr list` to see local installation records before [an upgrade](https://opencdr.io/docs/operate/upgrades/).
 
 Installing the CLI does not require AWS credentials or a Serverless license.
 Deploying services requires AWS access. Without an official signing key in
@@ -25,5 +26,8 @@ Python environment to avoid overlapping files. Keep your saved configuration.
 This package includes the `ocdr` and `opencdr-deploy` commands and the
 `opencdr_deploy` Python module.
 
-See the [installation guide](https://github.com/opencdr-io/ocdr/blob/main/docs/manual-installation.md)
-for AWS access, installation scopes and artifact verification.
+Check [supported versions](https://opencdr.io/docs/reference/compatibility/) and
+[what OpenCDR can access](https://opencdr.io/docs/security/access-and-data/) before
+deployment. Check [MCP runtime availability](https://opencdr.io/docs/integrate/mcp/)
+before adding an AI client. See the [manual installation guide](https://github.com/opencdr-io/ocdr/blob/main/docs/manual-installation.md)
+for installation scopes and artifact verification.

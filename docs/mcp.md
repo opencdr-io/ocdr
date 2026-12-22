@@ -1,7 +1,25 @@
 # Connect an AI assistant to OpenCDR
 
-In a terminal on the computer running your AI client, start the optional
-Model Context Protocol (MCP) setup.
+## Can I install a fresh MCP runtime?
+
+**As of 22 December 2026, fresh private setup with ocdr 0.16.4 is blocked.**
+It requests `opencdr-mcp>=0.4.1,<0.5`. The newest
+[PyPI release](https://pypi.org/project/opencdr-mcp/#history) is 0.3.0.
+A “No matching distribution found” message for this requirement indicates
+a package availability problem. Changing AWS permissions will not resolve it.
+Skip this step and continue using Core or Fleet. Check the
+[public MCP guide](https://opencdr.io/docs/integrate/mcp/) for updates.
+
+## What if I already have MCP?
+
+Keep a compatible private runtime or an existing installation recognized
+by the wizard. Check saved connections locally with `ocdr list mcp`.
+Avoid mixing the `opencdr-deploy` and `ocdr` distributions in one
+environment. Before removing a working runtime, verify that you can
+install a compatible replacement.
+
+In a terminal on the computer running your AI client, use the optional
+Model Context Protocol (MCP) setup with that runtime.
 
 ```bash
 ocdr install mcp
@@ -85,7 +103,7 @@ Setup prefers its private environment, then a compatible `opencdr-mcp`
 request MCP 0.4.1 or a later 0.4.x release from PyPI.
 An existing private MCP environment keeps its own version. To replace it,
 review saved connections with `ocdr list mcp` and `ocdr remove mcp --dry-run`.
-Recreate the private environment through setup only after reviewing removal.
+Check replacement availability before you approve removal.
 
 Under `~/.config/opencdr/mcp/`, keep `connections/` and `records/`
 private. Removing the last connection offers to uninstall `runtime/`.

@@ -1,8 +1,9 @@
 # OpenCDR engine operator walkthrough
 
-This is the canonical entry point for operating standalone Core and organization-local
-Fleet with the installed Deploy CLI. Web/mobile setup, hosted workers and application
-migration are deferred to P10. They are not prerequisites for these engine procedures.
+**Historical offline kit · November 2026.** Use this guide only with the
+matching bundle. For a current installation, start with [one AWS account](https://opencdr.io/docs/start/one-account/)
+or [multiple accounts](https://opencdr.io/docs/start/multiple-accounts/).
+For an existing installation, check [upgrades and recovery](https://opencdr.io/docs/operate/upgrades/).
 
 **Handoff status, 2026-11-11:** P0–P7 isolated engine acceptance is complete.
 The [12 November handoff guide](handoff-2026-11-12.md) provides the exact local

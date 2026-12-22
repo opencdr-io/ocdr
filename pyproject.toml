@@ -37,6 +37,7 @@ dev = [
 ]
 
 [project.urls]
+Documentation = "https://opencdr.io/docs/"
 Homepage = "https://github.com/opencdr-io/ocdr"
 Repository = "https://github.com/opencdr-io/ocdr"
 Issues = "https://github.com/opencdr-io/ocdr/issues"
