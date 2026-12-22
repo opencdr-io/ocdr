@@ -1839,6 +1839,7 @@ def configure(commands):
             "Run ocdr install to open the wizard or resume saved progress. For multiple accounts, "
             "start with Fleet Manager. For a single independent account, choose OpenCDR Core."
         ),
+        epilog="Check supported versions at https://opencdr.io/docs/reference/compatibility/",
     )
     install.add_argument(
         "--enrollment-mode",
@@ -1846,13 +1847,23 @@ def configure(commands):
         help="prefill Console's desired future Organization enrollment mode",
     )
     actions = install.add_subparsers(dest="install_command", metavar="COMMAND")
-    actions.add_parser("fleet", help="install Fleet Manager and save its private configuration")
+    actions.add_parser(
+        "fleet",
+        help="install Fleet Manager and save its private configuration",
+        epilog="Multiple AWS accounts  https://opencdr.io/docs/start/multiple-accounts/",
+    )
     mcp = actions.add_parser(
-        "mcp", help="connect an AI assistant to an existing Fleet Manager or standalone Core"
+        "mcp",
+        help="connect an AI assistant to an existing Fleet Manager or standalone Core",
+        epilog="Check runtime availability at https://opencdr.io/docs/integrate/mcp/",
     )
     mcp.add_argument("--name", help="optional new MCP connection name")
     mcp.add_argument("--dry-run", action="store_true", help="show local choices without changes")
-    core = actions.add_parser("core", help="install Core independently or with an existing Fleet")
+    core = actions.add_parser(
+        "core",
+        help="install Core independently or with an existing Fleet",
+        epilog="Single AWS account  https://opencdr.io/docs/start/one-account/",
+    )
     core.add_argument(
         "--resume-rollout",
         metavar="REFERENCE",
@@ -1865,7 +1876,9 @@ def configure(commands):
         help="prefill Console's desired future Organization enrollment mode",
     )
     connect = actions.add_parser(
-        "connect", help="connect verified Fleet Manager to your Control Plane workspace"
+        "connect",
+        help="connect verified Fleet Manager to your Control Plane workspace",
+        epilog="Connect a workspace  https://opencdr.io/docs/fleet/connect/",
     )
     connect.add_argument(
         "--fleet", metavar="NAME", help="select a saved installation from ocdr list fleet"
