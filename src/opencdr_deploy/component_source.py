@@ -55,6 +55,10 @@ _LEGACY_CORE = {
 # Keep incompatible tags visible for diagnostics without authorizing a build.
 _TAGS = {
     "core": {
+        "v1.4.0": _Tag(
+            "31a2d826e71796d86b09611f2bfc75eb09fe6266",
+            "96bd15aafb4666b307ae4b4f170e1714f605014d4abc1288289d3f7927b42e16",
+        ),
         "v1.3.1": _Tag(
             "82e8db7676f92862a8d938c66e21939a2eb9f879",
             "931801f59ac6bcb4fb94096d312efd7ed2e0fd6be7208017cc6080ab9aa825bc",

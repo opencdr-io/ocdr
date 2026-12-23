@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.17.0 (unreleased)
+
+- Offer the verified Core v1.4.0 source for new installs, including standalone
+  notification setup. Keep v1.3.1 available with its compatibility warning.
+- Review and resume upgrades of Core and Fleet Manager with `ocdr upgrade`.
+- Upgrade existing guarded Core StackSets with a reviewed manual response
+  infrastructure plan. Preserve the original storage, endpoint and target
+  accounts. Response permissions are opt-in for each eligible Core.
+- Include the upgrade guide in the wheel. New Fleet reporting stacks collect
+  rollout status with scheduled drift scans off by default.
+- Preview and customize notification fields on services that advertise support.
+- Check manual response tools for the responder and administrator MCP profiles.
+  A tool check does not authorize AWS actions.
+
 ## 0.16.4 (2026-12-21)
 
 - Reopen a Fleet Manager connection after a compatible AWS stack update.

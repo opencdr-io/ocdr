@@ -142,8 +142,13 @@ def _members(plan, admin_profile, admin_session, current, profiles, *, reviewing
         and old_runtime != plan["artifact"]["runtime_sha256"],
         "The existing guarded StackSet needs a distinct, pinned runtime to upgrade",
     )
-    cfn = admin_session.client("cloudformation", config=deploy.CONFIG)
+    cfn = admin_session.client("cloudformation", config=deploy.READ_CONFIG)
+    from . import stackset_drift
+
     members = {}
+    latest, operations = stackset_drift.latest(
+        cfn, scope, current, tags, plan["organizational_parents"]
+    )
     for account, profile in sorted(profiles.items()):
         detail = cfn.describe_stack_instance(
             **deploy.client_request(scope, current["StackSetARN"]),
@@ -163,7 +168,7 @@ def _members(plan, admin_profile, admin_session, current, profiles, *, reviewing
             and detail.get("Region") == scope["region"]
             and detail.get("StackSetId") == current["StackSetId"]
             and detail.get("OrganizationalUnitId") == plan["organizational_parents"][account]
-            and detail.get("LastOperationId") == tags["opencdr:last-plan"]
+            and detail.get("LastOperationId") == latest
             and detail.get("Status") == "CURRENT"
             and detail.get("StackInstanceStatus", {}).get("DetailedStatus") == "SUCCEEDED"
             and detail.get("ParameterOverrides", []) == [],
@@ -196,6 +201,12 @@ def _members(plan, admin_profile, admin_session, current, profiles, *, reviewing
         )
         snapshot, head = activation.observe(session, stack_id, "pause", stackset=context)
         members[account] = (context, actor_id, snapshot, head)
+    stacks = {account: data[0].stack_id for account, data in members.items()}
+    require(
+        stackset_drift.baseline(current, template, parameters, tags, operations, stacks)
+        == plan["baseline"],
+        "StackSet operations or members changed after the guarded upgrade review",
+    )
     return admin_id, members
 
 

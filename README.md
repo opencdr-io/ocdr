@@ -22,6 +22,9 @@ The tool is an orchestrator, not a second infrastructure engine. OpenCDR Core's
 [SOC operator walkthrough](https://github.com/opencdr-io/ocdr/blob/main/docs/operator-walkthrough.md). It gives one sequence
 of commands, expected results and troubleshooting, without requiring a Core clone.
 
+Run `ocdr upgrade` to [upgrade an existing Core or Fleet Manager](docs/core-upgrades.md).
+For StackSets, verify one account before rolling out to a larger group.
+
 ## Customize Core
 
 Run `ocdr install core` to choose release defaults, customize settings or
@@ -47,8 +50,9 @@ Run `ocdr notifications check` to inspect saved packages offline. Run
 Fleet Manager for a shared destination or standalone Core for one account.
 Choose Slack, Discord, email via SNS, Security Hub, Jira or an HTTPS webhook.
 
-This feature needs a notification-capable service. Fleet v0.2.0 and Core v1.3.1
-lack this API. See [Notification setup and testing](docs/notifications.md)
+For a new standalone installation, select Core v1.4.0 in the release picker.
+If the installer only offers v1.3.1, stop before deployment and check the
+installer version. Core v1.3.1 and Fleet v0.2.0 lack this management API. See [Notification setup and testing](docs/notifications.md)
 for version checks, permissions, test messages and removal.
 
 ## Install from source
@@ -487,7 +491,7 @@ python -m pip install -e '.[dev]'
 
 ## Register Core source locally
 
-Use `ocdr install core` to deploy Core v1.3.1. The registry commands below
+Use `ocdr install core` to deploy Core. The registry commands below
 manage source checkouts. They do not run the required activation steps.
 
 The registry defaults to `~/.config/opencdr/deployments.json`, is mode `0600`,
@@ -585,7 +589,7 @@ ocdr apply --file fleet.toml
 `[parameters]`. Do not put credentials or API keys in the file; secret-shaped
 parameter names are rejected.
 
-For Core v1.3.1, use `ocdr install core` and choose one account or an AWS
+For Core v1.3.1 and v1.4.0, use `ocdr install core` and choose one account or an AWS
 Organization. Core requires a guarded deployment with detection activation.
 The legacy `apply --deploy` and `deploy` commands reject these packages.
 

@@ -10,7 +10,7 @@ from .fleet_reporting import manifest_line, reporting_call_as
 _BLUEPRINT_SHA256 = "f6281942f9e0edd1ad3c92d6cc4ab01a8081651a445ead42e18e42e916320930"
 
 
-def build(manifest, bootstrap_arn, observer_arn, external_id, drift_enabled=True):
+def build(manifest, bootstrap_arn, observer_arn, external_id, drift_enabled=False):
     """Bind only the verified observer, exact StackSets and report object."""
     line = manifest_line(manifest)
     owner = manifest["deployment"]

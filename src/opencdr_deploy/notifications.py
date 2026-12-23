@@ -11,9 +11,9 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from . import guided_wizard as ui
 from . import notification_api as service
+from . import notification_format, terminal_ui
 from . import notification_support as support
 from . import notification_targets as targets
-from . import terminal_ui
 from .fleet_api import FleetManagerError
 from .guided_install import require
 from .notification_api import CHANNELS, LEVELS
@@ -23,6 +23,8 @@ MODES = support.PRODUCTS
 TASKS = {
     "setup": "Set up or replace a destination",
     "list": "Show notification settings",
+    "format": "Choose the fields in a destination's messages",
+    "preview-format": "Preview a notification with sample data",
     "test": "Send a test message",
     "remove": "Remove a destination",
     "resume": "Check an earlier request",
@@ -62,6 +64,14 @@ def configure(commands):
             )
         else:
             parser.add_argument("--channel", choices=CHANNELS, help="choose one integration")
+        if name in {"format", "preview-format"}:
+            profile = parser.add_mutually_exclusive_group()
+            profile.add_argument("--file", help="notification format JSON file")
+            profile.add_argument("--reset", action="store_true", help="use the default format")
+            parser.add_argument("--expected-rev", type=int, help="expected notification revision")
+            parser.add_argument("--expected-owner", help="expected ACCOUNT:REGION:STAGE")
+            if name == "preview-format":
+                parser.add_argument("--json", action="store_true", help="output the sample payload")
 
 
 def _interactive():
@@ -415,6 +425,7 @@ def _change(registry, target, api, info, action, channel, scope):
         body,
         _consent,
         owner_review=info.get("owner_review_required", False),
+        previous=row if setup else None,
     )
     ok = _report(registry, target, channel, state)
     if state == "saved":
@@ -448,7 +459,83 @@ def _resume(registry, target, api, channel):
     return _report(registry, target, channel, state)
 
 
-def _perform(registry, target, action, channel=None, *, as_json=False):
+def _choose_format(cap):
+    mode = ui.choose(
+        "Message fields",
+        {
+            "choose": "Choose optional fields",
+            "base": "Required fields only",
+            "default": "Default format",
+        },
+    )
+    if mode == "default":
+        return None
+    choices = {field: field.replace("_", " ").capitalize() for field in cap["fields"]}
+    fields = _many("Choose optional fields", choices) if mode == "choose" and choices else []
+    return {"version": 1, "fields": fields}
+
+
+def _format_action(registry, target, api, info, channel, action, options):
+    cap = service.format_capability(info, channel)
+    row = info["channels"][channel]
+    owner = info["deployment"]
+    identity = ":".join(owner[k] for k in ("account_id", "home_region", "stage"))
+    require(
+        options.expected_owner is None or options.expected_owner == identity,
+        "The selected owner differs from the reviewed owner.",
+    )
+    require(
+        options.expected_rev is None or options.expected_rev == info["revision"],
+        "Notification settings changed. Read the latest settings and preview again.",
+    )
+    if options.file:
+        profile = notification_format.read(options.file)
+    elif options.reset:
+        profile = None
+    elif action == "preview-format":
+        profile = row["format"]
+    else:
+        profile = _choose_format(cap)
+
+    if action == "format" and profile == row["format"]:
+        say("This format is already selected.")
+        return 0
+    preview = service.preview_format(target, api, info, channel, profile)
+    if action == "preview-format" and options.json:
+        print(json.dumps(preview, indent=2))
+        return 0
+    ui.heading(f"{CHANNELS[channel]} message preview")
+    say(identity)
+    print(json.dumps(preview["preview"], indent=2))
+    if action == "preview-format":
+        return 0
+    body = {"channel": channel, "expected_rev": info["revision"], "format": profile}
+    if target.mode == "core":
+        require(
+            info.get("review_setup") != "blocked",
+            "Ask the Core owner to check notification review access.",
+        )
+        if info.get("review_setup") != "configured":
+            say("Core uses a temporary grant to review this exact message format.")
+            if not _consent("Allow temporary review access?", "Allow this change only"):
+                return 1
+            body["bootstrap"] = True
+    if not _consent("Prepare this message format for review?", "Prepare review"):
+        return 1
+    state = service.submit(
+        registry,
+        target,
+        api,
+        "format",
+        body,
+        _consent,
+        owner_review=info.get("owner_review_required", False),
+        previous=row,
+    )
+    return 0 if _report(registry, target, channel, state) else 1
+
+
+def _perform(registry, target, action, channel=None, *, as_json=False, options=None):
     if not as_json:
         ui.heading(f"{MODES[target.mode]} notifications")
         say(terminal_ui.clean(target.label))
@@ -461,7 +548,12 @@ def _perform(registry, target, action, channel=None, *, as_json=False):
     waiting = {ch: item for ch, item in waiting.items() if item}
     if action == "list":
         if as_json:
-            print(json.dumps({**info, "local_pending": list(waiting)}, sort_keys=True))
+            print(
+                json.dumps(
+                    {**info, "installation_name": target.name, "local_pending": list(waiting)},
+                    sort_keys=True,
+                )
+            )
         else:
             _show(info)
             if waiting:
@@ -488,6 +580,21 @@ def _perform(registry, target, action, channel=None, *, as_json=False):
     elif action == "resume":
         available = waiting
         require(available, "No earlier notification request is waiting on this installation.")
+    elif action in {"format", "preview-format"}:
+        available = [
+            name
+            for name, row in info["channels"].items()
+            if name in info.get("format_capabilities", {}) and "format" in row
+        ]
+        require(
+            available,
+            "No configured destination advertises editable formats. Check the owner version.",
+        )
+        require(
+            not as_json or channel or len(available) == 1, "Choose one destination with --channel."
+        )
+        if as_json and channel is None:
+            channel = available[0]
     else:
         available = info["channels"]
         require(available, "No destination configured. Run ocdr notifications setup.")
@@ -513,12 +620,16 @@ def _perform(registry, target, action, channel=None, *, as_json=False):
         selected = [ui.choose("Which destination?", choices)]
     if action == "resume":
         return 0 if _resume(registry, target, api, selected[0]) else 1
+    if action == "preview-format":
+        return _format_action(registry, target, api, info, selected[0], action, options)
     require(
         not set(selected).intersection(waiting),
         "Check the earlier request with ocdr notifications resume.",
     )
     if action == "test":
         return 0 if _test(registry, target, api, selected[0], info["revision"]) else 1
+    if action == "format":
+        return _format_action(registry, target, api, info, selected[0], action, options)
     scope = {}
     if action == "setup":
         if target.mode == "fleet":
@@ -669,7 +780,7 @@ def run(args, registry):
     def execute():
         require(not args.deployment, "Use --name NAME after the notifications action.")
         require(
-            args.task in {"list", "check"} or _interactive(),
+            args.task in {"list", "check", "preview-format"} or _interactive(),
             "Use an interactive terminal to configure, test or remove destinations.",
         )
         task = args.task or ui.choose("Notifications", TASKS)
@@ -685,7 +796,12 @@ def run(args, registry):
                 "Choose one installation with --mode and --name.",
             )
         return _perform(
-            registry, _select(rows, mode), task, getattr(args, "channel", None), as_json=as_json
+            registry,
+            _select(rows, mode),
+            task,
+            getattr(args, "channel", None),
+            as_json=as_json,
+            options=args,
         )
 
     return _guard(execute)

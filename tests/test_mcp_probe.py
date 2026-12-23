@@ -21,6 +21,13 @@ PROFILES = {
     "responder": "ir_actions_rollback",
     "administrator": "detection_backfill_update",
 }
+RESPONSE_TOOLS = {
+    "response_prepare": False,
+    "response_rollback_prepare": False,
+    "response_status": True,
+    "response_approve": False,
+    "response_execute": False,
+}
 
 
 def _tool(name, readonly=True):
@@ -112,6 +119,9 @@ def setup(monkeypatch, tmp_path):
         "OPENCDR_CORE_NAME",
         "OPENCDR_FLEET_NAME",
         "OPENCDR_FLEET_URL",
+        "OPENCDR_RESPONSE_PROFILE",
+        "OPENCDR_RESPONSE_WORKSPACE_ID",
+        "OPENCDR_RESPONSE_AGENT_ID",
         "PYTHONPATH",
         "PYTHONHOME",
         "AWS_ACCESS_KEY_ID",
@@ -185,6 +195,32 @@ def test_initialize_discover_and_verify_without_environment_leaks(setup, mode, p
     assert PRIVATE not in options["env"].values()
     assert spec["env"].items() <= options["env"].items()
     assert process.closed and process.waited
+
+
+@pytest.mark.parametrize("mode", ["core", "fleet"])
+@pytest.mark.parametrize("profile", ["responder", "administrator"])
+def test_discover_manual_response_tools_without_invoking_them(setup, mode, profile):
+    spec, expected, process, start, _ = setup(mode, profile)
+    process.tools.extend(_tool(name, read) for name, read in RESPONSE_TOOLS.items())
+    result = mcp_probe.probe(spec, expected)
+    assert result["tool_count"] == len(process.tools)
+    assert PRIVATE not in start.call_args.kwargs["env"].values()
+    calls = [f["params"]["name"] for f in process.frames if f["method"] == "tools/call"]
+    if mode == "fleet":
+        assert calls == ["opencdr_fleet_status", "opencdr_fleet_agents_list"]
+    else:
+        assert calls == ["opencdr_status"]
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize("name, read", RESPONSE_TOOLS.items())
+def test_reject_elevated_or_mislabelled_manual_response_tools(setup, profile, name, read):
+    spec, expected, process, _, _ = setup("fleet", profile)
+    authorized = profile in {"responder", "administrator"}
+    process.tools.append(_tool(name, not read if authorized else read))
+    with pytest.raises(FleetManagerError, match="profile"):
+        mcp_probe.probe(spec, expected)
+    assert process.frames[-1]["method"] == "tools/list"
 
 
 def test_multiple_pages_and_text_result(setup):

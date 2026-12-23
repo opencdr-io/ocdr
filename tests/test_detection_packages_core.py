@@ -21,7 +21,11 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 import pytest
 
 DEPLOY = Path(__file__).resolve().parents[1]
-CORE = DEPLOY.parent / "opencdr-internal"
+CORE_NAMES = ("opencdr", "opencdr-internal")
+CORE_NAME = os.environ.get("OCDR_TEST_CORE", "opencdr-internal")
+if CORE_NAME not in CORE_NAMES:
+    raise ValueError("Unknown Core checkout")
+CORE = DEPLOY.parent / CORE_NAME
 ACCOUNT = "111111111111"
 REGION = "us-east-1"
 STAGE = "dev"
@@ -49,9 +53,11 @@ TABLES = {
         ("empty", "aws-extended", "/execute"),
     ],
 )
-def test_guided_package_against_core(tmp_path, initial_setup, package, lose_reply):
-    if not (CORE / "src/handlers/api.py").is_file():
-        pytest.skip("Requires the sibling opencdr-internal checkout")
+@pytest.mark.parametrize("checkout", CORE_NAMES)
+def test_guided_package_against_core(tmp_path, initial_setup, package, lose_reply, checkout):
+    core_path = DEPLOY.parent / checkout
+    if not (core_path / "src/handlers/api.py").is_file():
+        pytest.skip(f"Requires the sibling {checkout} checkout")
     for dependency in ("moto", "regex", "aws_xray_sdk"):
         if find_spec(dependency) is None:
             pytest.skip(f"Requires Core's optional test dependency {dependency}")
@@ -60,7 +66,8 @@ def test_guided_package_against_core(tmp_path, initial_setup, package, lose_repl
     env = {
         "HOME": str(tmp_path),
         "TMPDIR": str(tmp_path),
-        "PYTHONPATH": os.pathsep.join((str(DEPLOY / "src"), str(CORE))),
+        "OCDR_TEST_CORE": checkout,
+        "PYTHONPATH": os.pathsep.join((str(DEPLOY / "src"), str(core_path))),
         "AWS_CONFIG_FILE": os.devnull,
         "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
         "AWS_EC2_METADATA_DISABLED": "true",

@@ -72,7 +72,7 @@ def read_receipt(path, pin):
 
 
 def caller_identity(session, account, region):
-    identity = session.client("sts", config=deploy.CONFIG).get_caller_identity()
+    identity = session.client("sts", config=deploy.READ_CONFIG).get_caller_identity()
     arn = identity.get("Arn")
     parts = arn.split(":", 5) if isinstance(arn, str) else []
     require(
@@ -129,7 +129,7 @@ class ReviewedStackSet:
             "Member account or Region is outside the exact reviewed StackSet deployment",
         )
         try:
-            organization = self.admin_session.client("organizations", config=deploy.CONFIG)
+            organization = self.admin_session.client("organizations", config=deploy.READ_CONFIG)
             account = organization.describe_account(AccountId=account_id)["Account"]
             parents = deploy.pages(organization.list_parents, "Parents", ChildId=account_id)
             expected_ou = self.plan["organizational_parents"][account_id]
@@ -141,7 +141,7 @@ class ReviewedStackSet:
                 and parents[0].get("Id") == expected_ou,
                 "Member no longer belongs to the reviewed active account and organizational unit",
             )
-            cfn = self.admin_session.client("cloudformation", config=deploy.CONFIG)
+            cfn = self.admin_session.client("cloudformation", config=deploy.READ_CONFIG)
             response = cfn.describe_stack_instance(
                 **deploy.client_request(self.scope, self.receipt["stack_set_arn"]),
                 StackInstanceAccount=account_id,
@@ -237,7 +237,7 @@ def verify_deployment(
                 "The AWS StackSet administrator changed after the upgrade review",
             )
             verify_submission(
-                admin.client("s3", config=deploy.CONFIG), reviewed, deployment_plan_sha256
+                admin.client("s3", config=deploy.READ_CONFIG), reviewed, deployment_plan_sha256
             )
         current_receipt = deploy.observe(
             SimpleNamespace(
@@ -251,7 +251,7 @@ def verify_deployment(
             observed == current_receipt,
             "AWS no longer confirms the exact approved StackSet deployment receipt",
         )
-        cfn = admin.client("cloudformation", config=deploy.CONFIG)
+        cfn = admin.client("cloudformation", config=deploy.READ_CONFIG)
         current = deploy.describe_set(cfn, scope)
         require(
             current is not None and current["StackSetARN"] == observed["stack_set_arn"],
@@ -326,7 +326,13 @@ class MemberRuntime:
     allow_updated = False
 
     def client(self, service):
-        return self.session.client(service, config=deploy.CONFIG)
+        # DynamoDB also handles durable claim writes. Never auto-retry those.
+        config = (
+            deploy.READ_CONFIG
+            if service in {"events", "lambda", "cloudformation"}
+            else deploy.CONFIG
+        )
+        return self.session.client(service, config=config)
 
     def verify_member_template(self, live, template, *, recovered_at=None, overrides=None):
         if recovered_at:
@@ -388,7 +394,7 @@ class MemberRuntime:
 
 def verify_member_recovery(admin_session, scope, stack_id):
     """Re-use the immutable administration-bucket ownership pin for recovery state."""
-    s3 = admin_session.client("s3", config=deploy.CONFIG)
+    s3 = admin_session.client("s3", config=deploy.READ_CONFIG)
     try:
         bucket_region = (
             s3.get_bucket_location(**deploy.bucket_request(scope)).get("LocationConstraint")

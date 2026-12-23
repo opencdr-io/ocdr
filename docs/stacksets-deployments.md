@@ -100,7 +100,8 @@ StackSet. You may reuse the administrator profile for its own account.
 For each other account, supply a profile that resolves to that account.
 Save the JSON as a private reviewed plan and record its file SHA-256.
 Review the full member list, each physical Core and feed generation, and the new
-runtime. The guarded path accepts only runtime changes that preserve storage,
+runtime. For the supported infrastructure migration, see [Core upgrades](core-upgrades.md).
+By default, guarded upgrades accept only runtime changes that preserve storage,
 deployment parameters, guard configuration and account/OU/Region ownership.
 Automatic deployment and managed execution must be disabled for this path.
 

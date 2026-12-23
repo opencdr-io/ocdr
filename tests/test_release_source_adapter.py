@@ -10,6 +10,9 @@ from opencdr_deploy.fleet_api import FleetManagerError
 
 FLEET_TAG = "v0.2.0"
 FLEET_COMMIT = "371999f5217bebcc656f596ac614da845b289608"
+NOTIFICATION_TAG = "v1.4.0"
+NOTIFICATION_COMMIT = "31a2d826e71796d86b09611f2bfc75eb09fe6266"
+NOTIFICATION_SNAPSHOT = "96bd15aafb4666b307ae4b4f170e1714f605014d4abc1288289d3f7927b42e16"
 CORE_TAG = "v1.3.1"
 CORE_COMMIT = "82e8db7676f92862a8d938c66e21939a2eb9f879"
 CORE_SNAPSHOT = "931801f59ac6bcb4fb94096d312efd7ed2e0fd6be7208017cc6080ab9aa825bc"
@@ -57,7 +60,12 @@ def test_catalogue_displays_reviewed_compatibility_and_preserves_pins():
     fleet[FLEET_TAG]["commit"] = "different"
     assert component_source.tagged_releases("fleet")[FLEET_TAG]["commit"] == FLEET_COMMIT
     core = component_source.tagged_releases("core")
-    assert list(core)[:3] == [CORE_TAG, "v1.3.0", "v1.2.2"]
+    assert list(core)[:4] == [NOTIFICATION_TAG, CORE_TAG, "v1.3.0", "v1.2.2"]
+    assert core[NOTIFICATION_TAG] == {
+        "commit": NOTIFICATION_COMMIT,
+        "blocked": "",
+        "warning": "",
+    }
     assert core[CORE_TAG] == {
         "commit": CORE_COMMIT,
         "blocked": "",
@@ -67,12 +75,13 @@ def test_catalogue_displays_reviewed_compatibility_and_preserves_pins():
         ),
     }
     assert "centralized alerts" in fleet[FLEET_TAG]["warning"]
-    assert all(row["blocked"] for tag, row in core.items() if tag != CORE_TAG)
+    assert [tag for tag, row in core.items() if not row["blocked"]] == [NOTIFICATION_TAG, CORE_TAG]
 
 
 @pytest.mark.parametrize(
     ("part", "project", "tag", "commit", "snapshot"),
     [
+        ("core", "opencdr", NOTIFICATION_TAG, NOTIFICATION_COMMIT, NOTIFICATION_SNAPSHOT),
         ("core", "opencdr", CORE_TAG, CORE_COMMIT, CORE_SNAPSHOT),
         ("fleet", "opencdr-fleet-manager", FLEET_TAG, FLEET_COMMIT, SNAPSHOT),
     ],
@@ -119,6 +128,7 @@ def test_stable_build_fetches_only_exact_ref_and_passes_stable_version(
     [
         ("core", "v1.3.0", LEGACY_CORE_COMMIT),
         ("core", CORE_TAG, LEGACY_CORE_COMMIT),
+        ("core", NOTIFICATION_TAG, CORE_COMMIT),
         ("fleet", "v0.1.0", "c00ada54d69b137e84a83a73810729aee92ea221"),
         ("fleet", "v99.0.0", FLEET_COMMIT),
         ("fleet", "refs/heads/main", FLEET_COMMIT),

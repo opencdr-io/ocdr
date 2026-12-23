@@ -1,12 +1,13 @@
 """Notification settings and receipts. Keep URLs and tokens out of durable CLI state."""
 
+import json
 import os
 import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import detection_packages
+from . import detection_packages, notification_format
 from . import guided_install as guide
 from .detection_activation import digest
 from .fleet_api import FleetManagerError, agent_id
@@ -39,19 +40,20 @@ def _deployment(target):
     return {"account_id": target.account, "home_region": target.region, "stage": target.stage}
 
 
-def _request(target, api, path, body=None):
+def _request(target, api, path, body=None, *, read_only=False):
+    read_only = read_only or body is None
     method = "GET" if body is None else "POST"
     if target.mode == "fleet":
         path = "/v1" + path
     try:
         code, result = api.request(method, path, body)
     except (KeyboardInterrupt, EOFError, Exception) as err:
-        if body is None:
+        if read_only:
             raise ReadUnavailable(
                 "Could not read notification status. Check your AWS session."
             ) from None
         raise FleetManagerError(UNKNOWN) from err
-    if body is None and code >= 500:
+    if read_only and code >= 500:
         raise ReadUnavailable(
             "Notification status is unavailable. Check the service and AWS access."
         )
@@ -97,7 +99,7 @@ def _request(target, api, path, body=None):
         code == 200
         and isinstance(result, dict)
         and result.get("deployment") == _deployment(target),
-        INVALID if body is None else UNKNOWN,
+        INVALID if read_only else UNKNOWN,
     )
     return result
 
@@ -146,6 +148,13 @@ def inventory(target, api):
         "supported": supported,
         "channels": {},
     }
+    advertised = data.get("format_capabilities")
+    if isinstance(advertised, dict):
+        result["format_capabilities"] = {
+            channel: cap
+            for channel in supported
+            if (cap := notification_format.capabilities(advertised.get(channel)))
+        }
     if target.mode == "core":
         require(
             data.get("review_setup")
@@ -174,6 +183,9 @@ def inventory(target, api):
             INVALID,
         )
         item = {"severities": _levels(row["severities"])}
+        cap = result.get("format_capabilities", {}).get(row["channel"])
+        if cap is not None and "format" in row:
+            item["format"] = notification_format.validate(row["format"], cap)
         if target.mode == "core":
             item["enabled"] = row.get("enabled") is True
         if target.mode == "fleet":
@@ -190,10 +202,57 @@ def inventory(target, api):
         isinstance(change, dict)
         and guide.matches(ID, change.get("request_id"))
         and change.get("channel") in CHANNELS
-        and change.get("action") in ("setup", "remove")
+        and change.get("action") in ("setup", "remove", "format")
     ):
         result["last_change"] = {key: change[key] for key in ("channel", "action", "request_id")}
     return result
+
+
+def format_capability(info, channel):
+    cap = info.get("format_capabilities", {}).get(channel)
+    row = info["channels"].get(channel, {})
+    require(
+        cap is not None and "format" in row,
+        "This destination has no editable format on the installed owner.",
+    )
+    return cap
+
+
+def preview_format(target, api, info, channel, profile):
+    """Render a synthetic alert through the owner, with no delivery request."""
+    notification_format.validate(profile, format_capability(info, channel))
+    rev = info["revision"]
+    result = _request(
+        target,
+        api,
+        "/notifications/preview-format",
+        {
+            "channel": channel,
+            "expected_rev": rev,
+            "request_id": uuid.uuid4().hex,
+            "format": profile,
+        },
+        read_only=True,
+    )
+    preview = result.get("preview")
+    require(
+        result.get("state") == "ready"
+        and type(result.get("revision")) is int
+        and result["revision"] == rev
+        and isinstance(preview, (dict, list, str))
+        and len(json.dumps(preview)) <= 65536,
+        INVALID,
+    )
+    return {
+        "state": "ready",
+        "mode": target.mode,
+        "installation_name": getattr(target, "name", None),
+        "channel": channel,
+        "deployment": _deployment(target),
+        "revision": rev,
+        "format": profile,
+        "preview": preview,
+    }
 
 
 def _record_path(registry, target, channel):
@@ -213,7 +272,7 @@ def pending(registry, target, channel):
         data.get("deployment") == _deployment(target)
         and data.get("mode") == target.mode
         and data.get("channel") == channel
-        and data.get("action") in {"setup", "remove", "test"}
+        and data.get("action") in {"setup", "remove", "test", "format"}
         and guide.matches(ID, data.get("request_id"))
         and type(data.get("expected_rev")) is int,
         INVALID,
@@ -221,9 +280,19 @@ def pending(registry, target, channel):
     if "approval_id" in data:
         require(guide.matches(ID, data["approval_id"]), INVALID)
     if data["action"] == "setup":
+        if "prior_format" in data:
+            notification_format.validate(data["prior_format"])
         _levels(data["severities"])
         if target.mode == "fleet":
             _scope(data["agents"])
+    if data["action"] == "format":
+        require("format" in data and isinstance(data.get("prior"), dict), INVALID)
+        notification_format.validate(data["format"])
+        _levels(data["prior"].get("severities"))
+        if target.mode == "fleet":
+            _scope(data["prior"].get("agents"))
+        else:
+            require(type(data["prior"].get("enabled")) is bool, INVALID)
     return data
 
 
@@ -258,6 +327,8 @@ def _body(record, config):
     }
     if record["action"] == "setup":
         body["config"] = config
+    elif record["action"] == "format":
+        body["format"] = record["format"]
     return body
 
 
@@ -266,13 +337,25 @@ def _matches(data, record):
     row = data["channels"].get(record["channel"])
     if record["action"] == "remove":
         require(row is None, UNKNOWN)
+    elif record["action"] == "format":
+        require(
+            row
+            and "format" in row
+            and row["format"] == record["format"]
+            and all(row.get(key) == value for key, value in record["prior"].items()),
+            UNKNOWN,
+        )
     else:
         require(
             row
             and row.get("enabled", True)
             and data.get("notifications_enabled", True)
             and set(row["severities"]) == set(record["severities"])
-            and set(row.get("agents", [])) == set(record.get("agents", [])),
+            and set(row.get("agents", [])) == set(record.get("agents", []))
+            and (
+                "prior_format" not in record
+                or ("format" in row and row["format"] == record["prior_format"])
+            ),
             UNKNOWN,
         )
 
@@ -331,14 +414,30 @@ def _review(target, api, record):
         channel = record["channel"]
         if record["action"] == "setup":
             ref = f"ssm:/opencdr-{target.stage}/settings/global/notifications/{channel}/"
+            expected = {
+                "enabled": True,
+                "severities": record["severities"],
+                "destination_ref": ref + record["config_digest"],
+            }
+            if record.get("prior_format") is not None:
+                expected["format"] = record["prior_format"]
             require(
-                channels[channel]
-                == {
-                    "enabled": True,
-                    "severities": record["severities"],
-                    "destination_ref": ref + record["config_digest"],
-                }
+                channels[channel] == expected
                 and change["document"]["notifications_enabled"] is True,
+                INVALID,
+            )
+        elif record["action"] == "format":
+            settings = channels[channel]
+            ref = f"ssm:/opencdr-{target.stage}/settings/global/notifications/{channel}/"
+            destination = settings.get("destination_ref")
+            require(
+                set(settings) <= {"enabled", "severities", "destination_ref", "format"}
+                and settings.get("format") == record["format"]
+                and settings.get("enabled") is record["prior"]["enabled"]
+                and _levels(settings.get("severities")) == record["prior"]["severities"]
+                and isinstance(destination, str)
+                and destination.startswith(ref)
+                and guide.matches(guide.SHA, destination[len(ref) :]),
                 INVALID,
             )
         else:
@@ -433,11 +532,11 @@ def _core_finish(target, api, record, consent, *, revision=None):
     if data["revision"] != record["expected_rev"] + 1:
         return "unknown"
     _matches(data, record)
-    return "saved" if record["action"] == "setup" else "removed"
+    return "removed" if record["action"] == "remove" else "saved"
 
 
 def _fleet_apply(target, api, record, body):
-    state = "saved" if record["action"] == "setup" else "removed"
+    state = "removed" if record["action"] == "remove" else "saved"
     result = _request(
         target,
         api,
@@ -470,7 +569,7 @@ def _finish(path, state):
     return state
 
 
-def submit(registry, target, api, action, body, consent, *, owner_review=False):
+def submit(registry, target, api, action, body, consent, *, owner_review=False, previous=None):
     """Never retry an interrupted change or test. Journal only non-secret fields."""
     channel = body["channel"]
     record = {
@@ -481,6 +580,14 @@ def submit(registry, target, api, action, body, consent, *, owner_review=False):
     record.update(
         mode=target.mode, deployment=_deployment(target), action=action, request_id=uuid.uuid4().hex
     )
+    if action == "setup" and previous is not None and "format" in previous:
+        record["prior_format"] = notification_format.validate(previous["format"])
+    if action == "format":
+        require(previous is not None, INVALID)
+        record["format"] = notification_format.validate(body["format"])
+        record["prior"] = {
+            k: previous[k] for k in ("severities", "agents", "enabled") if k in previous
+        }
     with _lock(registry, target, channel) as path:
         require(
             pending(registry, target, channel) is None,

@@ -29,8 +29,10 @@ for that endpoint. Keep the original receipts.
 
 - **Centralized alerts** require a newer Fleet Manager than 0.2.0.
   Core 1.3.1 can already supply eligible live detections to that Fleet.
-- **Standalone alerts** require a newer Core than 1.3.1 for setup with
-  `ocdr`. Existing integrations may still run on an older Core.
+- **Standalone alerts** can be configured on Core v1.4.0. Check the version
+  selected by `ocdr install core` before approving a new deployment. If you
+  only see v1.3.1, update the installer to a version that lists v1.4.0.
+  Existing integrations may still run on an older Core.
 - If Core reports a legacy webhook or disabled global routing conflict,
   review those routes with the owner before adding credentials. A disabled
   destination can still be removed.
@@ -92,6 +94,38 @@ without a value to cancel. The CLI keeps a private request record beside
 the installation registry. It excludes webhook URLs and credentials.
 The services store destination secrets as SecureString parameters in AWS.
 Keep HTTP request-body tracing off when managing credentials.
+
+## Choose message fields
+
+Edit a saved destination through its sending Core or Fleet Manager. Each
+owner advertises the fields available for that channel, including whether
+it supports custom JSON key names. Use the existing owner approval to save
+a format. Preview renders sample data without delivering a notification.
+
+```bash
+ocdr notifications list --mode core --name NAME --json
+ocdr notifications format --mode core --name NAME --channel discord
+ocdr notifications preview-format --mode fleet --name NAME --channel discord --file format.json --json
+ocdr notifications format --mode fleet --name NAME --channel discord --file format.json
+```
+
+A version 1 file contains the optional fields in display order. Choose
+fields supported by the selected owner and destination.
+
+```json
+{"version": 1, "fields": ["operation"]}
+```
+
+Required account and alert details are included by the sender. Custom
+webhooks can also include a `webhook_keys` object mapping selected optional
+fields to output names. Choosing an explicit webhook format creates a
+projected JSON payload for that destination. Use `--reset` to choose the
+owner's default format.
+
+The Control Plane editor can use the redacted list JSON and export a format
+file. Its preview and save commands include the recorded owner and revision
+so stale or different installations are rejected. Use a direct IAM
+administrator connection to submit the destination owner's review.
 
 ## Review and recovery
 

@@ -1534,6 +1534,7 @@ def build_parser() -> argparse.ArgumentParser:
             "ocdr install core      Monitor one or more AWS accounts\n"
             "ocdr install mcp       Connect an AI assistant to Fleet or Core\n"
             "ocdr install connect   Connect Fleet to the Control Plane\n"
+            "ocdr upgrade           Upgrade an existing Core, Fleet Manager or Core StackSet\n"
             "ocdr configure         Review or change Core settings for one Core or a Fleet\n"
             "ocdr rules             Inspect, test and manage detection rules\n"
             "ocdr notifications     Set up or test alert destinations\n"
@@ -1551,8 +1552,16 @@ def build_parser() -> argparse.ArgumentParser:
         dest="command", title="Commands", metavar="COMMAND", required=True
     )
 
-    from . import core_config_cli, guided_install, installation_commands, notifications, rule_cli
+    from . import (
+        core_config_cli,
+        guided_install,
+        installation_commands,
+        notifications,
+        rule_cli,
+        upgrade_wizard,
+    )
 
+    upgrade_wizard.configure(commands)
     core_config_cli.configure(commands)
     rule_cli.configure(commands)
     notifications.configure(commands)
@@ -1800,8 +1809,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if index < len(values):
         if values[index] in {"uninstall", "uninstal", "un-install"}:
             parser.error("For removal options, run ocdr remove --help. Nothing was removed.")
-        if values[index] == "upgrade":
-            parser.error("For a named Core checkout, see ocdr installations upgrade --help.")
+        if values[index:] == ["upgrade"] and not (sys.stdin.isatty() and sys.stdout.isatty()):
+            parser.error(
+                "Run ocdr upgrade in a terminal or see ocdr upgrade --help. "
+                "For a named Core checkout, see ocdr installations upgrade --help."
+            )
         if values[index] == "doctor" and any(
             value == "--deployment" or value.startswith("--deployment=")
             for value in values[index + 1 :]
@@ -1823,6 +1835,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             from . import mcp_setup
 
             return mcp_setup.run(args, registry_path)
+        if args.command == "upgrade":
+            from . import upgrade_wizard
+
+            if Path(args.registry).expanduser().is_symlink():
+                raise DeployError("Use a regular registry file for upgrades.")
+            return upgrade_wizard.run(args, registry_path)
         if args.command == "configure":
             from . import core_config_cli
 

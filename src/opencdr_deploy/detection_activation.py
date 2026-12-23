@@ -122,6 +122,66 @@ def require_paused(session, stack, template):
         )
 
 
+def _rolled_back_claim(cfn, state, pending):
+    """An update rollback can leave the stack with no ChangeSetId. Require AWS proof."""
+    stack = state.get("StackId")
+    if (
+        state.get("StackStatus") != "UPDATE_ROLLBACK_COMPLETE"
+        or "ChangeSetId" in state
+        or not isinstance(stack, str)
+        or ":stack/" not in stack
+        or not isinstance(pending, str)
+        or not pending.startswith(stack.split(":stack/")[0] + ":changeSet/opencdr-")
+    ):
+        return False
+    failed = cfn.describe_change_set(StackName=stack, ChangeSetName=pending)
+    if (
+        failed.get("ChangeSetId") != pending
+        or failed.get("StackId") != stack
+        or failed.get("Status") != "CREATE_COMPLETE"
+        or failed.get("ExecutionStatus") != "EXECUTE_FAILED"
+    ):
+        return False
+    token, seen = None, set()
+    while True:
+        page = cfn.list_change_sets(StackName=stack, **({"NextToken": token} if token else {}))
+        if not isinstance(page.get("Summaries"), list):
+            return False
+        for item in page["Summaries"]:
+            if (
+                item.get("StackId") != stack
+                or item.get("Status") not in {"CREATE_COMPLETE", "FAILED", "DELETE_FAILED"}
+                or item.get("ExecutionStatus")
+                not in {
+                    "UNAVAILABLE",
+                    "AVAILABLE",
+                    "EXECUTE_COMPLETE",
+                    "EXECUTE_FAILED",
+                    "OBSOLETE",
+                }
+                or (
+                    item.get("ChangeSetId") == pending
+                    and item["ExecutionStatus"] != "EXECUTE_FAILED"
+                )
+            ):
+                return False
+        token = page.get("NextToken")
+        if not token:
+            break
+        if token in seen:
+            return False
+        seen.add(token)
+    # A different update may have started between the first stack read and the last page.
+    latest = cfn.describe_stacks(StackName=stack).get("Stacks", [])
+    return (
+        len(latest) == 1
+        and latest[0].get("StackId") == stack
+        and latest[0].get("StackStatus") == "UPDATE_ROLLBACK_COMPLETE"
+        and "ChangeSetId" not in latest[0]
+        and latest[0].get("LastUpdatedTime") == state.get("LastUpdatedTime")
+    )
+
+
 def claim_deployment(session, stack, template, change_set):
     """Atomically exclude activation before starting a CloudFormation update.
 
@@ -150,7 +210,11 @@ def claim_deployment(session, stack, template, change_set):
         # An uncertain execution response must reuse the durable claim rather
         # than invalidating it with another activation revision.
         return
-    if pending and pending != state.get("ChangeSetId"):
+    if (
+        pending
+        and pending != state.get("ChangeSetId")
+        and not _rolled_back_claim(cfn, state, pending)
+    ):
         raise FleetManagerError(
             "Another change set owns the deployment barrier; resume that exact change set"
         )
@@ -234,13 +298,18 @@ def observe(
         binding = current_binding(template)
         if binding:
             verify_physical(session, binding)
-        installed = materialize(expected, parameters, binding=binding)
+        from .existing_stage import activation_template
+
+        # An upgrade may have omitted the create-only stage description. Its deployment ID
+        # must be derived from that exact input; never accept the unmaterialized variant.
+        source = activation_template(session, cfn, live, template, expected, parameters)
+        installed = materialize(source, parameters, binding=binding)
         if digest(template) not in {digest(expected), digest(installed)}:
             # A parameter-only update retains the original API deployment logical IDs.
             from .core_config_update import activation_basis
 
             original = activation_basis(live, template, parameters)
-            installed = materialize(expected, original, binding=binding)
+            installed = materialize(source, original, binding=binding)
         if manifest["product"] != "opencdr" or digest(template) not in {
             digest(expected),
             digest(installed),

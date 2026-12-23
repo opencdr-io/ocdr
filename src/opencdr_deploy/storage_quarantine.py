@@ -175,6 +175,10 @@ def inventory(
     binding = current_binding(live)
     if binding:
         verify_physical(session, binding)
+    if mode == "core":
+        from .existing_stage import activation_template
+
+        source = activation_template(session, cfn, stack, live, source, params)
     if sha256(live) != sha256(materialize(source, params, binding=binding)):
         raise FleetManagerError("Source stack does not match the pinned release and parameters")
     if mode == "core":

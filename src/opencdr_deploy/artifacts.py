@@ -801,6 +801,11 @@ def prepare_change(
             raise FleetManagerError(
                 "Full refresh must be at least the poll interval and at most 1440 minutes"
             )
+    if change_type == "UPDATE" and preserved is not None:
+        from .existing_stage import preserve
+
+        # Check the live stage outside the missing-stack handler, before uploading anything.
+        template = preserve(session, cfn, live, live_template, template, preserved)
     for name in ("runtime.zip", "template.json", "release.json"):
         s3.put_object(
             Bucket=bucket,
@@ -1432,9 +1437,12 @@ def execute_change(args, session=None, *, create_only=False, request_token=None)
             _require_upgrade_protection(previous, target)
             preserved = _upgrade_settings(live, previous, target)
             if preserved is not None:
+                from .existing_stage import preserve
+
                 _check_core_upgrade(
                     review, _change_pages(cfn, args.change_set_arn, review), preserved
                 )
+                preserve(session, cfn, live, previous, target, preserved, executing=True)
             if "DetectionFeedTable" in previous.get(
                 "Resources", {}
             ) and "DetectionFeedTable" not in target.get("Resources", {}):

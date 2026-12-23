@@ -51,6 +51,16 @@ class Fleet:
                 approval_id="a" * 32,
                 owner_review_required=s["owner_review_required"],
             )
+        elif action == "preview-format":
+            reply.update(state="ready", preview={"message": "Synthetic alert"})
+        elif action == "format":
+            assert body["approval_id"] == "a" * 32
+            assert set(body) == {"channel", "expected_rev", "request_id", "format", "approval_id"}
+            row = next(row for row in s["channels"] if row["channel"] == ch)
+            row["format"] = body["format"]
+            s["revision"] += 1
+            s["last_change"] = dict(action=action, channel=ch, request_id=body["request_id"])
+            reply.update(state="saved", revision=s["revision"])
         elif action == "test":
             reply.update(state="accepted")
             row = next(row for row in s["channels"] if row["channel"] == ch)
@@ -58,9 +68,11 @@ class Fleet:
         else:
             assert body["approval_id"] == "a" * 32
             s["revision"] += 1
+            previous = next((row for row in s["channels"] if row["channel"] == ch), {})
             s["channels"] = [row for row in s["channels"] if row["channel"] != ch]
             if action == "setup":
-                s["channels"].append(body)
+                retained = {"format": previous["format"]} if "format" in previous else {}
+                s["channels"].append({**body, **retained})
             else:
                 assert action == "remove"
             s["last_change"] = dict(action=action, channel=ch, request_id=body["request_id"])
@@ -448,3 +460,241 @@ def test_offer_skips_old_release_before_decision(console, monkeypatch, capsys):
 
     monkeypatch.setattr(n.ui, "choose", choose)
     n.ui.offer_core(registry, dict(**plan, deployment_verified=True))
+
+
+@pytest.fixture
+def editable(console):
+    registry, target, api, run = console
+    api.state.update(
+        channels=[dict(channel="discord", agents=["*"], severities=["HIGH"], format=None)],
+        format_capabilities={
+            "discord": {"version": 1, "fields": ["operation"], "webhook_keys": False}
+        },
+    )
+    profile = {"version": 1, "fields": ["operation"]}
+    path = registry.parent / "notification-format.json"
+    path.write_text(json.dumps(profile))
+    return registry, target, api, run, profile, path
+
+
+def test_format_preview_and_reviewed_save(editable, monkeypatch, capsys):
+    _, target, api, run, profile, path = editable
+    monkeypatch.setattr(n, "_interactive", lambda: False)
+    assert run("list", "--json") == 0
+    listing = json.loads(capsys.readouterr().out)
+    assert listing["installation_name"] == target.name
+    assert listing["channels"]["discord"]["format"] is None
+    assert listing["format_capabilities"]["discord"]["fields"] == ["operation"]
+    assert (
+        run(
+            "preview-format",
+            "--channel",
+            "discord",
+            "--file",
+            str(path),
+            "--json",
+            "--expected-owner",
+            "123456789012:us-east-2:prod",
+            "--expected-rev",
+            "0",
+        )
+        == 0
+    )
+    preview = json.loads(capsys.readouterr().out)
+    assert preview == {
+        "state": "ready",
+        "mode": "fleet",
+        "installation_name": target.name,
+        "channel": "discord",
+        "deployment": DEPLOY,
+        "revision": 0,
+        "format": profile,
+        "preview": {"message": "Synthetic alert"},
+    }
+    assert [action for action, _ in api.calls] == ["preview-format"]
+    monkeypatch.setattr(n, "_interactive", lambda: True)
+    assert run("format", "--channel", "discord", "--file", str(path), inputs=["yes", "yes"]) == 0
+    assert [action for action, _ in api.calls] == [
+        "preview-format",
+        "preview-format",
+        "review",
+        "format",
+    ]
+    assert api.calls[-2][1]["format"] == api.calls[-1][1]["format"] == profile
+    assert api.state["channels"][0] == {
+        "channel": "discord",
+        "agents": ["*"],
+        "severities": ["HIGH"],
+        "format": profile,
+    }
+    assert run("preview-format", "--channel", "discord", "--reset", "--json") == 0
+    assert api.calls[-1][1]["format"] is None
+    assert api.state["channels"][0]["format"] == profile
+    assert run("format", "--channel", "discord", "--reset", inputs=["yes", "yes"]) == 0
+    assert api.state["channels"][0]["format"] is None
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--expected-rev", "1"],
+        ["--expected-owner", "123456789012:us-east-2:another"],
+    ],
+)
+def test_imported_format_fences_changed_revision_or_owner(editable, args):
+    _, _, api, run, _, path = editable
+    assert run("format", "--channel", "discord", "--file", str(path), *args) == 1
+    assert not api.calls
+
+
+def test_format_lost_ack_recovers_without_sending_again(editable):
+    registry, target, api, run, profile, path = editable
+    api.lost = "format"
+    assert run("format", "--channel", "discord", "--file", str(path), inputs=["yes", "yes"]) == 1
+    saved = service.pending(registry, target, "discord")
+    assert saved["format"] == profile and saved["action"] == "format"
+    assert run("resume", "--channel", "discord") == 0
+    assert service.pending(registry, target, "discord") is None
+    assert [action for action, _ in api.calls] == ["preview-format", "review", "format"]
+
+
+def test_core_receipt_checks_exact_reviewed_format(editable):
+    registry, target, api, _, profile, _ = editable
+    target.mode = "core"
+    actor = "arn:aws:iam::123456789012:role/NotificationAdmin"
+    target.actor = lambda _: actor
+    row = api.state["channels"][0]
+    del row["agents"]
+    row["enabled"] = True
+    api.state.update(review_setup="configured", notifications_enabled=True)
+    scope = service.detection_packages.owner(DEPLOY)
+    paths = []
+    ref = "ssm:/opencdr-prod/settings/global/notifications/discord/" + "1" * 64
+    approval_id = ""
+    binding = {}
+    review_state = "pending"
+    receipt = None
+
+    def request(method, path, body):
+        nonlocal approval_id, binding, review_state, receipt
+        paths.append(path)
+        if path == "/notifications":
+            return 200, api.state
+        reply = {"deployment": DEPLOY}
+        if path == "/notifications/format":
+            assert set(body) == {"channel", "format", "expected_rev", "request_id"}
+            assert body["format"] == profile
+            approval_id = service.detection_packages.review_id(scope, actor, body["request_id"])
+            content = {
+                "kind": "configuration.write",
+                "changes": [
+                    {
+                        "resource": "settings",
+                        "id": "global",
+                        "action": "put",
+                        "expected_rev": 0,
+                        "document": {
+                            "channels": {
+                                "discord": {
+                                    "enabled": True,
+                                    "severities": ["HIGH"],
+                                    "format": profile,
+                                    "destination_ref": ref,
+                                }
+                            }
+                        },
+                    }
+                ],
+            }
+            binding = {
+                "owner": scope,
+                "proposer": actor,
+                "expires_at": 4_000_000_000,
+                "plan": {
+                    "operation": "configuration.write",
+                    "response_required": False,
+                    "targets": [{"target_id": scope}],
+                    "content_sha256": service.digest(content),
+                    "dependencies_sha256": service.digest([]),
+                },
+                "material": {"content": content, "dependencies": []},
+            }
+            reply.update(
+                state="pending",
+                revision=0,
+                approval_id=approval_id,
+                actor=actor,
+                content_sha256=service.digest(content),
+                can_self_approve=False,
+            )
+        elif path == f"/reviews/{approval_id}":
+            reply.update(
+                binding=binding,
+                review={
+                    "approval_id": approval_id,
+                    "binding_sha256": service.digest(binding),
+                    "owner": scope,
+                    "proposer": actor,
+                    "expires_at": binding["expires_at"],
+                    "state": review_state,
+                    "rev": 1,
+                },
+            )
+        elif path.endswith("/execution"):
+            reply["execution"] = receipt
+        elif path.endswith("/execute"):
+            assert review_state == "approved"
+            receipt = {
+                "approval_id": approval_id,
+                "binding_sha256": service.digest(binding),
+                "state": "succeeded",
+                "stored": True,
+            }
+            api.state["revision"] = 1
+            row["format"] = profile
+        else:
+            pytest.fail(path)
+        return 200, reply
+
+    api.request = request
+    previous = service.inventory(target, api)["channels"]["discord"]
+    assert (
+        service.submit(
+            registry,
+            target,
+            api,
+            "format",
+            {"channel": "discord", "expected_rev": 0, "format": profile},
+            lambda *_: pytest.fail("Peer approval required"),
+            previous=previous,
+        )
+        == "pending"
+    )
+    saved = service.pending(registry, target, "discord")
+    review_state = "approved"
+    assert (
+        service.reconcile(
+            registry,
+            target,
+            api,
+            saved,
+            lambda *_: True,
+            lambda *_: pytest.fail("No credentials needed"),
+        )
+        == "saved"
+    )
+    assert paths.count("/notifications/format") == 1
+    assert paths.count(f"/reviews/{approval_id}/execute") == 1
+    assert service.pending(registry, target, "discord") is None
+
+
+def test_fleet_rotating_credentials_keeps_message_format(editable):
+    _, _, api, run, profile, _ = editable
+    api.state["channels"][0]["format"] = profile
+    assert (
+        run("setup", "--channel", "discord", inputs=["2", "1", "yes", "yes", ""], private=[DISCORD])
+        == 0
+    )
+    assert api.state["channels"][0]["format"] == profile
+    setup = api.calls[-1][1]
+    assert "format" not in setup

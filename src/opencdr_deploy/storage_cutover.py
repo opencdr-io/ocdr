@@ -11,6 +11,7 @@ import base64
 import copy
 import hashlib
 
+from . import existing_stage
 from . import storage_quarantine as q
 from . import storage_recovery as recovery
 from .artifacts import load_release
@@ -24,7 +25,16 @@ SCHEMA = "opencdr.storage-cutover/1"
 QUARANTINE_KEY = "OpenCDRStorageQuarantine"
 
 
+def _check_stage(session, cfn, plan, deployed, source, parameters):
+    if plan.get("mode") == "core" and existing_stage.has_description(source):
+        existing_stage.preserve(
+            session, cfn, {"StackId": plan["stack_id"]}, deployed, source, parameters
+        )
+
+
 def target_template(source, parameters, plan, receipt, *, phase):
+    if plan.get("mode") == "core":
+        source = existing_stage.update_source(source, parameters)
     binding = receipt["binding"]
     target = apply_binding(source, binding, parameters=parameters)
     if phase in {"bind", "repair"}:
@@ -404,6 +414,7 @@ def prepare(session, plan, receipt, receipt_digest, directory, *, phase):
         raise FleetManagerError("Unknown cutover phase")
     target = target_template(source, parameters, plan, receipt, phase=phase)
     before = template_body(cfn, StackName=plan["stack_id"])
+    _check_stage(session, cfn, plan, before, source, parameters)
     for logical, row in before["Resources"].items():
         if (
             row["Type"] in {"AWS::DynamoDB::Table", "AWS::S3::Bucket", "AWS::SQS::Queue"}
@@ -556,8 +567,10 @@ def execute(session, plan, receipt, change, expected_digest, directory):
             frozen=True,
         )
         phase = "resume_started"
-    if sha256(template_body(cfn, StackName=plan["stack_id"])) != change["previous_template_sha256"]:
+    before = template_body(cfn, StackName=plan["stack_id"])
+    if sha256(before) != change["previous_template_sha256"]:
         raise FleetManagerError("Deployment changed after recovery review")
+    _check_stage(session, cfn, plan, before, source, change["parameters"])
     _transition(session, plan, phase, change["change_set_arn"])
     # Rollback could remove the explicit concurrency fence from a partially
     # updated function. Keep failed updates frozen for reviewed repair instead.
@@ -610,6 +623,9 @@ def complete(session, plan, receipt, change, expected_digest, directory):
     live = _verify_target(session, plan, target, frozen=phase in {"bind", "repair"})
     if live.get("ChangeSetId") != change["change_set_arn"]:
         raise FleetManagerError("Another deployment superseded recovery")
+    _check_stage(
+        session, aws_client(session, "cloudformation"), plan, target, source, change["parameters"]
+    )
     verify_physical(session, receipt["binding"])
     if phase in {"bind", "repair"}:
         verify_receipt(session, plan, receipt, change["receipt_sha256"])

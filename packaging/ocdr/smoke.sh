@@ -28,11 +28,18 @@ from importlib.metadata import PackageNotFoundError, distribution
 from importlib.resources import files
 
 import opencdr_deploy
+from opencdr_deploy.component_source import tagged_releases
 from opencdr_deploy.fleet_reporting_template import _BLUEPRINT_SHA256
 
 blueprint = files(opencdr_deploy).joinpath("fleet_reporting.json").read_bytes()
 if sha256(blueprint).hexdigest() != _BLUEPRINT_SHA256:
     raise SystemExit("The installed Fleet reporting template does not match the release.")
+
+core = tagged_releases("core")
+if "v1.4.0" not in core or core["v1.4.0"]["blocked"]:
+    raise SystemExit("The installed Core picker must offer v1.4.0 for standalone alerts.")
+if not files(opencdr_deploy).joinpath("docs", "core-upgrades.md").is_file():
+    raise SystemExit("The installed upgrade guide is missing.")
 
 cli = distribution("ocdr")
 assert cli.version == opencdr_deploy.__version__
@@ -56,6 +63,9 @@ ocdr="$smoke_root/venv/bin/ocdr"
 "$ocdr" install preflight --help
 "$ocdr" release sync --help
 "$ocdr" notifications check --help
+"$ocdr" notifications preview-format --help
+"$ocdr" upgrade --help
+"$ocdr" upgrade stackset --help
 "$smoke_root/venv/bin/opencdr-deploy" fleet agents --help
 if [[ "${2:-}" == "--official" ]]; then
     mkdir -m 700 "$smoke_root/release-home"

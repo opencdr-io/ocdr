@@ -117,11 +117,16 @@ def _review(review, manifest, bootstrap):
         )
         wizard.print_wrapped(spec["arn"])
     wizard.print_wrapped(
-        "Fleet will check rollout every 5 minutes and ask AWS to check drift daily at 03:10 UTC. "
-        "It will never repair drift automatically."
+        "Fleet will check deployment status every 5 minutes. Core health is checked separately."
     )
+    if review.get("stop_drift"):
+        wizard.print_wrapped(
+            "This update also stops scheduled drift scans for this workspace. "
+            "It removes the drift rule and its permissions. Existing AWS results are kept.",
+            color="33",
+        )
     wizard.print_wrapped(
-        "AWS will set up a collector role, Lambda and schedules. This workspace can read "
+        "AWS will set up a collector role, Lambda and schedule. This workspace can read "
         "the summary in a private S3 bucket. The bucket is retained. AWS charges may apply."
     )
     if reporting.reporting_call_as(manifest) == "DELEGATED_ADMIN":
@@ -132,7 +137,7 @@ def _review(review, manifest, bootstrap):
     return (
         wizard.choose(
             "Set up these checks?",
-            {"later": "Do this later", "enable": f"{action} reporting and daily drift checks"},
+            {"later": "Do this later", "enable": f"{action} rollout reporting"},
             default="later",
         )
         == "enable"
@@ -183,7 +188,7 @@ def _sync(args, config, path, pairs):
         if state == "ready":
             wizard.print_wrapped(
                 "✓ Fleet reporting is configured. In the Control Plane, open Fleet → Deployments. "
-                "Allow 5 minutes for the first report and up to a day for the first drift check.",
+                "Allow 5 minutes for the first rollout report.",
                 color="32",
             )
             return
@@ -223,9 +228,7 @@ def after_rollout(args, pairs):
             except _FAILURES as error:
                 _notice(error)
         if not found:
-            wizard.print_wrapped(
-                "Run ocdr install connect to share rollout and daily drift reports."
-            )
+            wizard.print_wrapped("Run ocdr install connect to share rollout reports.")
     except _FAILURES as error:
         _notice(error)
     except (wizard.Back, KeyboardInterrupt, EOFError):

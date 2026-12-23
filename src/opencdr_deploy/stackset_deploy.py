@@ -80,6 +80,11 @@ CONFIG = Config(
 )
 
 
+# A Core snapshot spans many provider reads. Retry only idempotent inspections.
+# All write-capable clients keep a single attempt and reconcile from receipts.
+READ_CONFIG = CONFIG.merge(Config(retries={"total_max_attempts": 4, "mode": "standard"}))
+
+
 def require(condition, message):
     if not condition:
         raise FleetManagerError(message)
@@ -197,7 +202,7 @@ def client_request(scope, stack=None):
 
 def client_session(profile, scope, session):
     session = session or open_session(profile_name=profile, region_name=scope["region"])
-    identity = session.client("sts", config=CONFIG).get_caller_identity()
+    identity = session.client("sts", config=READ_CONFIG).get_caller_identity()
     caller = identity.get("Arn", "").split(":", 5)
     require(
         identity.get("Account") == scope["account_id"]
@@ -443,6 +448,16 @@ def reviewed_source(directory, native):
         configuration=artifact.get("configuration"),
         retained=artifact.get("retained_parameters"),
     )
+    if "infrastructure_upgrade" in artifact:
+        from .infrastructure_upgrade import with_infrastructure
+
+        require(
+            native.get("operation") == "update" and "member_barrier" in native,
+            "Infrastructure upgrades need the original reviewed member barrier",
+        )
+        rendered = with_infrastructure(
+            rendered, native["scope"], artifact["infrastructure_upgrade"]
+        )
     require(rendered[0] == artifact, "Local release no longer matches the reviewed plan")
     return rendered
 
@@ -776,6 +791,11 @@ def inspect_upgrade(cfn, s3, scope, current, deployed, artifact, parents, *, mem
             ),
             "Managed Lambda execution needs a draining protocol before upgrade",
         )
+    infrastructure = "infrastructure_upgrade" in artifact
+    if infrastructure:
+        from .infrastructure_upgrade import verify_transition
+
+        verify_transition(old, deployed, tags, artifact, scope, member_guard)
     wanted = expected_parameters(deployed, artifact)
     require(
         set(parameters) == set(wanted)
@@ -785,12 +805,17 @@ def inspect_upgrade(cfn, s3, scope, current, deployed, artifact, parents, *, mem
             parameters.get("ArtifactKey"),
         )
         and wanted["ArtifactKey"] != parameters["ArtifactKey"]
-        and runtime_only(old, deployed, member_guard=member_guard),
+        and (infrastructure or runtime_only(old, deployed, member_guard=member_guard)),
         "A runtime-only upgrade cannot change deployment parameters or persistent resources",
     )
     operations, instances = stack_state(cfn, scope, current)
     previous = tags.get("opencdr:last-plan")
     require(operations.get(previous) == "SUCCEEDED", "The last reviewed operation did not succeed")
+    from . import stackset_drift
+
+    latest = previous
+    if member_guard and len(operations) > 1:
+        latest, _ = stackset_drift.latest(cfn, scope, current, tags, parents, expected=operations)
     rows = {}
     for item in instances:
         account = item.get("Account")
@@ -801,7 +826,11 @@ def inspect_upgrade(cfn, s3, scope, current, deployed, artifact, parents, *, mem
             and item.get("OrganizationalUnitId") == parents[account]
             and item.get("Status") == "CURRENT"
             and item.get("StackSetId") == current["StackSetId"]
-            and item.get("LastOperationId") == previous
+            and item.get("LastOperationId") == latest
+            and (
+                latest == previous
+                or item.get("StackInstanceStatus", {}).get("DetailedStatus") == "SUCCEEDED"
+            )
             and isinstance(item.get("StackId"), str)
             and item["StackId"].startswith(
                 f"arn:{partition(scope['region'])}:cloudformation:{scope['region']}:{account}:stack/"
@@ -817,23 +846,23 @@ def inspect_upgrade(cfn, s3, scope, current, deployed, artifact, parents, *, mem
             detail.get("StackId") == item["StackId"]
             and detail.get("StackSetId") == current["StackSetId"]
             and detail.get("Status") == "CURRENT"
-            and detail.get("ParameterOverrides", []) == [],
+            and detail.get("ParameterOverrides", []) == []
+            and (
+                not member_guard
+                or (
+                    detail.get("LastOperationId") == latest
+                    and detail.get("Account") == account
+                    and detail.get("Region") == scope["region"]
+                    and detail.get("OrganizationalUnitId") == parents[account]
+                    and detail.get("StackInstanceStatus", {}).get("DetailedStatus") == "SUCCEEDED"
+                )
+            ),
             "A target has unproven ownership, status or parameter overrides",
         )
         rows[account] = item["StackId"]
         require_unlocked(s3, scope, item["StackId"])
     require(set(rows) == set(parents), "The exact approved instance scope is incomplete")
-    baseline = digest(
-        {
-            "stack_set": current["StackSetARN"],
-            "template": digest(old),
-            "parameters": parameters,
-            "tags": tags,
-            "operations": operations,
-            "stacks": rows,
-        }
-    )
-    return baseline, tags
+    return stackset_drift.baseline(current, old, parameters, tags, operations, rows), tags
 
 
 def require_unlocked(s3, scope, stack_id):
@@ -967,6 +996,11 @@ def read_plan(path, expected, *, applying=False):
             scope["stack_set_arn"] is not None and matches(HASH, value["baseline"]),
             "An upgrade plan requires the original StackSet and baseline",
         )
+    if "infrastructure_upgrade" in value["artifact"]:
+        require(
+            "member_barrier" in value and value["operation"] == "update",
+            "Infrastructure upgrades require guarded member review",
+        )
     if "member_barrier" in value:
         from .stackset_upgrade import validate_barrier
 
@@ -1059,24 +1093,30 @@ def plan(args, session=None, *, member_profiles=None):
         member_profiles is None or scope["stack_set_arn"] is not None,
         "The guarded upgrade requires the exact existing StackSet ARN",
     )
+    migration = getattr(args, "infrastructure_upgrade", None)
+    require(
+        migration is None or (member_profiles is not None and scope["stack_set_arn"]),
+        "Use infrastructure upgrades only with upgrade-plan and existing StackSet members",
+    )
     # guided_install.prepare sets parallel_create even for one account. Never
     # infer the naming contract from persisted operation preferences.
     guided_create = (
         scope["stack_set_arn"] is None and getattr(args, "parallel_create", False) is True
     )
-    artifact, deployed, _, _ = source_template(
+    source = source_template(
         args.directory,
         args.sha256,
         scope,
         regional_archive=guided_create,
         configuration=getattr(args, "core_configuration", None),
     )
+    artifact, deployed, _, _ = source
     try:
         session = client_session(args.profile, scope, session)
-        org = session.client("organizations", config=CONFIG)
+        org = session.client("organizations", config=READ_CONFIG)
         parents = verify_organization(org, scope)
-        cfn = session.client("cloudformation", config=CONFIG)
-        s3 = session.client("s3", config=CONFIG)
+        cfn = session.client("cloudformation", config=READ_CONFIG)
+        s3 = session.client("s3", config=READ_CONFIG)
         current = describe_set(cfn, scope)
         if scope["stack_set_arn"] is None:
             require(
@@ -1105,7 +1145,12 @@ def plan(args, session=None, *, member_profiles=None):
                     for key, value in parameters.items()
                     if key in core_config.PARAMETER_NAMES and defaults.get(key) != value
                 }
-                if regional or retained:
+                if migration is not None:
+                    from .infrastructure_upgrade import read_spec, with_infrastructure
+
+                    recipe = read_spec(migration, scope, current, args.sha256)
+                    artifact, deployed, _, _ = with_infrastructure(source, scope, recipe)
+                elif regional or retained:
                     artifact, deployed, _, _ = source_template(
                         args.directory,
                         args.sha256,
@@ -1203,7 +1248,7 @@ def submit(
             "Use the original guided Core installation to verify members before deployment.",
         )
         cohort_scope.recheck(cfn, scope, own_id=current["StackSetId"] if current else None)
-    org = session.client("organizations", config=CONFIG)
+    org = session.client("organizations", config=READ_CONFIG)
     check_runtime_access(s3, scope, artifact, current)
     require(
         verify_organization(org, scope) == reviewed["organizational_parents"],

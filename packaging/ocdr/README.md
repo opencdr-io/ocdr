@@ -14,6 +14,13 @@ ocdr install
 - Run `ocdr install core` to monitor one AWS account or join a Fleet.
 - Run `ocdr install fleet` to start a multi-account deployment.
 - Run `ocdr list` to see your local installation records.
+- Run `ocdr upgrade` to [review a deployment upgrade](https://github.com/opencdr-io/ocdr/blob/main/docs/core-upgrades.md). Updating the CLI itself leaves existing AWS stacks unchanged.
+
+For standalone alert setup, select Core **v1.4.0** in the source release
+picker. Fleet Manager **v0.2.0** supports registration and collection.
+Centralized notification setup requires a newer Fleet release. Check the
+[compatibility guide](https://opencdr.io/docs/reference/compatibility/) before
+choosing components.
 
 Installing the CLI does not require AWS credentials or a Serverless license.
 Deploying services requires AWS access. Without an official signing key in

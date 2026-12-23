@@ -140,6 +140,12 @@ def configure(commands):
     guarded = actions.add_parser("upgrade-plan", help="review a guarded upgrade of existing Cores")
     add_rollout_scope(guarded)
     guarded.add_argument(
+        "--infrastructure-upgrade",
+        type=Path,
+        metavar="FILE",
+        help="Review a versioned infrastructure migration with exact per-account response grants",
+    )
+    guarded.add_argument(
         "--member-profile", action="append", required=True, metavar="ACCOUNT=PROFILE"
     )
     guarded = actions.add_parser("upgrade-apply", help="pause, drain and submit an exact upgrade")
